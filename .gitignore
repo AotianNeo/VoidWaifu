@@ -24,8 +24,8 @@ vendored/pocketagent/node_modules/
 vendored/pocketagent/dist/
 tests/node_modules/
 tests/test-results/
-package-lock.json
-tests/package-lock.json
+/package-lock.json
+/tests/package-lock.json
 
 # OS & editor files
 .DS_Store

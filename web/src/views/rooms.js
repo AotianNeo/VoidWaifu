@@ -1320,8 +1320,26 @@ export function createRoomsView() {
   }
 
   function renderConfigPane() {
+    const closeCfgBtn = el('button', {
+      type: 'button',
+      className: 'vw-btn vw-btn-xs vw-arena-config-close',
+      textContent: '×',
+      title: t('Close'),
+      'aria-label': t('Close'),
+      onClick: () => {
+        configOpen = false;
+        updateConfigPaneVisibility();
+      },
+    });
+
     if (!draftRoom) {
       configPane.replaceChildren(
+        el(
+          'div',
+          { className: 'vw-section-title' },
+          el('span', { textContent: t('Room Configuration') }),
+          closeCfgBtn,
+        ),
         el(
           'div',
           { className: 'vw-empty' },
@@ -1358,7 +1376,7 @@ export function createRoomsView() {
         'div',
         { className: 'vw-section-title' },
         el('span', { textContent: isNewRoom ? t('Create Room') : t('Room Settings') }),
-        el('div', { className: 'vw-row' }, delBtn, saveBtn),
+        el('div', { className: 'vw-row' }, delBtn, saveBtn, closeCfgBtn),
       ),
     );
 

@@ -297,12 +297,15 @@ export function createPocketAgentView() {
       textContent: `↗ ${t('Open Dashboard (${host})', { host: dashboardHref.replace(/^https?:\/\//, '').replace(/\/$/, '') })}`,
     });
 
+    const homeVal = status?.home_dir || status?.home || '~/.pocketagent';
+    const cfgPathVal = status?.config_path || '~/.pocketagent/config.yaml';
+    const vendorVal = status?.vendor_dir || status?.entrypoint || 'vendored/pocketagent';
     const metaStrip = el(
       'div',
       { className: 'vw-sync-stat-strip' },
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Home Dir') }), el('span', { className: 'vw-mono', textContent: status?.home_dir || status?.home || '~/.pocketagent' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Config Path') }), el('span', { className: 'vw-mono', textContent: status?.config_path || '~/.pocketagent/config.yaml' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Vendored Engine') }), el('span', { className: 'vw-mono', textContent: status?.vendor_dir || status?.entrypoint || 'vendor/pocketagent' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Home Dir') }), el('span', { className: 'vw-mono', title: homeVal, textContent: homeVal })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Config Path') }), el('span', { className: 'vw-mono', title: cfgPathVal, textContent: cfgPathVal })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Vendored Engine') }), el('span', { className: 'vw-mono', title: vendorVal, textContent: vendorVal })),
       el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Config Ready') }), el('span', { className: 'vw-mono', textContent: status?.config_exists ? t('YES') : t('NO') })),
     );
 
@@ -310,7 +313,7 @@ export function createPocketAgentView() {
       ? el('div', { className: 'vw-recovery-warn', textContent: t('Gateway error: ${error}', { error: status.last_error || status.error }) })
       : null;
 
-    statusCard.replaceChildren(
+    const statusChildren = [
       el(
         'div',
         { className: 'vw-row-wrap', style: { 'justify-content': 'space-between' } },
@@ -318,8 +321,9 @@ export function createPocketAgentView() {
         el('div', { className: 'vw-row-wrap' }, startBtn, stopBtn, initBtn, dashboardLink),
       ),
       metaStrip,
-      errBanner,
-    );
+    ];
+    if (errBanner) statusChildren.push(errBanner);
+    statusCard.replaceChildren(...statusChildren);
   }
 
   function mountStaticPanels() {

@@ -370,6 +370,7 @@ a:hover {
   height: 7px;
   border-radius: 50%;
   background: var(--text-2);
+  flex-shrink: 0;
 }
 
 .vw-status-dot.ok {
@@ -1408,6 +1409,15 @@ a:hover {
   gap: 12px;
 }
 
+.vw-pane-main > *,
+.vw-pane-right > * {
+  flex-shrink: 0;
+}
+
+.vw-engine-route-row > .vw-pill {
+  flex-shrink: 0;
+}
+
 /* Character Gallery & Dropzone */
 .vw-dropzone {
   border: 1px dashed var(--border-strong);
@@ -1500,6 +1510,82 @@ a:hover {
 }
 
 /* Presets & Prompt Order */
+.vw-presets-mobile-tabs,
+.vw-preset-mobile-picker {
+  display: none;
+}
+
+.vw-preset-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vw-preset-desktop-title {
+  margin: 0;
+}
+
+.vw-preset-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vw-preset-sampler-details {
+  padding: 0;
+  overflow: hidden;
+}
+
+.vw-preset-sampler-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-1);
+  user-select: none;
+}
+
+.vw-preset-sampler-summary::-webkit-details-marker {
+  display: none;
+}
+
+.vw-preset-sampler-title::before {
+  content: "▸ ";
+  color: var(--text-2);
+}
+
+.vw-preset-sampler-details[open] .vw-preset-sampler-title::before {
+  content: "▾ ";
+}
+
+.vw-preset-sampler-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.vw-sampler-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.vw-prompt-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .vw-prompt-row {
   display: flex;
   align-items: center;
@@ -1509,6 +1595,63 @@ a:hover {
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.vw-prompt-row-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vw-prompt-row-left input[type="checkbox"] {
+  accent-color: var(--accent-magenta);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.vw-prompt-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vw-prompt-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+.vw-prompt-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vw-prompt-op-btn {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+}
+
+.vw-prompt-modal-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.vw-prompt-modal-textarea {
+  min-height: 220px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .vw-prompt-row.is-selected {
@@ -3104,6 +3247,181 @@ a:hover {
   .vw-toast {
     padding: 7px 10px;
     font-size: 12px;
+  }
+
+  /* Redesigned Mobile Presets & Engines Experience (Segmented Sub-Tabs + Sticky Save + Modal Prompt Editor) */
+  .vw-presets-view {
+    overflow: hidden;
+  }
+
+  .vw-presets-mobile-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 5px 8px;
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .vw-presets-tab-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-0);
+    color: var(--text-1);
+    border-radius: var(--radius-sm);
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .vw-presets-tab-btn.is-active {
+    background: var(--bg-3);
+    color: var(--text-0);
+    border-color: var(--border-strong);
+    box-shadow: inset 0 -2px 0 var(--accent-magenta);
+  }
+
+  .vw-presets-left-pane {
+    display: none !important;
+  }
+
+  .vw-presets-view[data-mobile-tab="preset"] .vw-presets-right-pane {
+    display: none;
+  }
+
+  .vw-presets-view[data-mobile-tab="engines"] .vw-presets-main-pane {
+    display: none;
+  }
+
+  .vw-presets-main-pane,
+  .vw-presets-right-pane {
+    flex: 1 1 auto !important;
+    min-height: 0;
+    overflow-y: auto !important;
+    padding: 8px 8px 20px !important;
+    gap: 8px !important;
+    border-top: 0 !important;
+  }
+
+  .vw-preset-desktop-title {
+    display: none;
+  }
+
+  .vw-preset-header-bar {
+    position: sticky;
+    top: -8px;
+    z-index: 12;
+    margin: -8px -8px 2px;
+    padding: 7px 8px;
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .vw-preset-mobile-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .vw-preset-mobile-select {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .vw-preset-header-actions {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr auto;
+    gap: 6px;
+  }
+
+  .vw-preset-header-actions .vw-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+
+  .vw-preset-sampler-summary {
+    padding: 8px 10px;
+    font-size: 11.5px;
+  }
+
+  .vw-preset-sampler-body {
+    padding: 8px 10px 10px;
+  }
+
+  .vw-sampler-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .vw-sampler-grid .vw-field {
+    gap: 3px;
+  }
+
+  .vw-sampler-grid .vw-field-label {
+    font-size: 10px;
+  }
+
+  .vw-sampler-grid .vw-input {
+    padding: 5px 7px;
+    font-size: 12.5px;
+  }
+
+  .vw-prompt-detail-inline {
+    display: none !important;
+  }
+
+  .vw-prompt-filter-input {
+    padding: 5px 8px;
+    font-size: 12.5px;
+  }
+
+  .vw-prompt-row {
+    padding: 7px 8px;
+    gap: 6px;
+  }
+
+  .vw-prompt-title {
+    font-size: 12.5px;
+  }
+
+  .vw-prompt-op-btn {
+    min-width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  /* Comfortable full-height mobile modals (especially Prompt Editor) */
+  .vw-modal-backdrop {
+    padding: 8px;
+  }
+
+  .vw-modal {
+    max-height: 92dvh;
+  }
+
+  .vw-modal-head {
+    padding: 9px 12px;
+  }
+
+  .vw-modal-body {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .vw-modal-foot {
+    padding: 8px 12px;
+  }
+
+  .vw-prompt-modal-textarea {
+    min-height: 42dvh;
+    font-size: 13px;
   }
 
   .vw-card {

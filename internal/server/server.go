@@ -202,6 +202,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		Handler:           s.handler,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		// WriteTimeout is intentionally 0 so long-running SSE /api/v1/generate streams never abort prematurely.
 	}
 
@@ -257,9 +258,16 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	case serveErr := <-errCh:
 		return serveErr
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Cancel all long-lived SSE streams & keep-alive connections immediately so Ctrl+C exits in milliseconds.
+		httpSrv.SetKeepAlivesEnabled(false)
+		if s.eventBus != nil {
+			s.eventBus.Close()
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutdownCtx)
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			_ = httpSrv.Close()
+		}
 		return <-errCh
 	}
 }

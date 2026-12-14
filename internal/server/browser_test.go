@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -214,4 +217,104 @@ func TestListenAndServeAutoLaunchesBrowser(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("ListenAndServe shutdown error: %v", err)
 	}
+}
+
+func TestListenAndServeFastShutdownWithActiveSSE(t *testing.T) {
+	t.Setenv("VOIDWAIFU_NO_BROWSER", "1")
+
+	dataDir := t.TempDir()
+	store, err := compat.OpenStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataRoot = dataDir
+	cfg.Host = "127.0.0.1"
+	cfg.Port = 0
+	cfg.BrowserLaunchEnabled = false
+
+	srv := New(Options{
+		Config: cfg,
+		Store:  store,
+	})
+
+	// Bind on a dynamic local port via ListenAndServe by discovering an ephemeral port first?
+	// Even cleaner: use ListenAndServe with a known free port so we can open /api/v1/events directly.
+	port, err := findFreeLocalPort()
+	if err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+	cfg.Port = port
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.ListenAndServe(ctx)
+	}()
+
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
+	ready := false
+	for i := 0; i < 100; i++ {
+		resp, err := http.Get(baseURL + "/api/v1/health")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("server failed to start on %s", baseURL)
+	}
+
+	// Open a long-lived /api/v1/events SSE stream (identical to an open browser tab).
+	sseReq, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatalf("new SSE request: %v", err)
+	}
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("connect /api/v1/events: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	// Wait briefly until subscriber is registered.
+	deadline := time.Now().Add(time.Second)
+	for srv.eventBus.SubscriberCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if srv.eventBus.SubscriberCount() == 0 {
+		t.Fatalf("expected active /api/v1/events subscriber")
+	}
+
+	// Trigger shutdown (equivalent to Ctrl+C) and verify it finishes well under 500ms (was 5,000ms!).
+	t0 := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ListenAndServe shutdown error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("ListenAndServe hung during shutdown with active SSE subscriber")
+	}
+	elapsed := time.Since(t0)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("shutdown with active SSE took %v, want < 500ms", elapsed)
+	}
+}
+
+func findFreeLocalPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port, nil
 }

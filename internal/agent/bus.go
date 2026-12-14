@@ -23,6 +23,7 @@ type EventBus struct {
 	mu     sync.RWMutex
 	nextID uint64
 	subs   map[uint64]chan LiveEvent
+	closed bool
 }
 
 // NewEventBus creates a ready-to-use live UI EventBus.
@@ -44,6 +45,11 @@ func (b *EventBus) Subscribe() (<-chan LiveEvent, func()) {
 	ch := make(chan LiveEvent, defaultSubscriberBuffer)
 
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	b.nextID++
 	id := b.nextID
 	if b.subs == nil {
@@ -85,12 +91,33 @@ func (b *EventBus) Publish(ev LiveEvent) {
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if b.closed {
+		return
+	}
 	for _, ch := range b.subs {
 		select {
 		case ch <- ev:
 		default:
 			// Drop event for saturated slow consumer rather than blocking writers.
 		}
+	}
+}
+
+// Close terminates all active subscriber channels immediately so long-lived SSE
+// handlers unblock and exit without stalling server shutdown.
+func (b *EventBus) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.closed = true
+	for id, ch := range b.subs {
+		delete(b.subs, id)
+		close(ch)
 	}
 }
 

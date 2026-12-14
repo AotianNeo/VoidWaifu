@@ -15,6 +15,7 @@ import {
   showToast,
   showConfirm,
   showPromptModal,
+  openModal,
   getUserName,
   getUserPersona,
   getActivePresetName,
@@ -227,14 +228,40 @@ export function createPresetsView() {
   let selectedPresetName = getActivePresetName();
   let presetData = null;
   let selectedPromptId = 'main';
+  let promptFilterQuery = '';
+  let mobileActiveTab = 'preset'; // 'preset' | 'engines'
   let fetchedModels = [];
 
-  const root = el('div', { className: 'vw-view-split' });
+  const root = el('div', { className: 'vw-view-split vw-presets-view', dataset: { mobileTab: mobileActiveTab } });
+
+  // Mobile-only Segmented Switcher (Presets vs CLI Engines / Secrets / Persona)
+  const mobileTabPresetBtn = el('button', {
+    type: 'button',
+    className: 'vw-presets-tab-btn is-active',
+    dataset: { presetMobileTab: 'preset' },
+    textContent: t('OpenAI Presets'),
+    onClick: () => setMobileTab('preset'),
+  });
+  const mobileTabEnginesBtn = el('button', {
+    type: 'button',
+    className: 'vw-presets-tab-btn',
+    dataset: { presetMobileTab: 'engines' },
+    textContent: t('Engines'),
+    onClick: () => setMobileTab('engines'),
+  });
+  const mobileTabBar = el('div', { className: 'vw-presets-mobile-tabs' }, mobileTabPresetBtn, mobileTabEnginesBtn);
+
+  function setMobileTab(tab) {
+    mobileActiveTab = tab === 'engines' ? 'engines' : 'preset';
+    root.dataset.mobileTab = mobileActiveTab;
+    mobileTabPresetBtn.classList.toggle('is-active', mobileActiveTab === 'preset');
+    mobileTabEnginesBtn.classList.toggle('is-active', mobileActiveTab === 'engines');
+  }
 
   // ============================================================
-  // Left Pane: Presets List
+  // Left Pane: Presets List (Desktop)
   // ============================================================
-  const leftPane = el('aside', { className: 'vw-pane-left' });
+  const leftPane = el('aside', { className: 'vw-pane-left vw-presets-left-pane' });
   const presetListEl = el('div', { className: 'vw-scroll-list' });
 
   const newPresetBtn = el('button', {
@@ -252,13 +279,14 @@ export function createPresetsView() {
   // ============================================================
   // Center Pane: Sampler & Prompt Order Editor
   // ============================================================
-  const mainPane = el('main', { className: 'vw-pane-main' });
+  const mainPane = el('main', { className: 'vw-pane-main vw-presets-main-pane' });
 
   // ============================================================
   // Right Pane: API Connection, Secrets Vault & User Persona
   // ============================================================
-  const rightPane = el('aside', { className: 'vw-pane-right' });
+  const rightPane = el('aside', { className: 'vw-pane-right vw-presets-right-pane' });
 
+  root.appendChild(mobileTabBar);
   root.appendChild(leftPane);
   root.appendChild(mainPane);
   root.appendChild(rightPane);
@@ -440,37 +468,76 @@ export function createPresetsView() {
 
     const frag = document.createDocumentFragment();
 
+    const activeSettingName = store.settings?.oai_settings?.preset_settings_openai || '';
+    const isCurrentActive = selectedPresetName === activeSettingName;
+
+    // Mobile-friendly sticky preset switcher + always-reachable Save bar
+    const mobilePresetSelect = el('select', {
+      className: 'vw-select vw-preset-mobile-select',
+      'aria-label': t('OpenAI Presets'),
+    });
+    for (const pName of store.presets) {
+      const label = pName === activeSettingName ? `★ ${pName}` : pName;
+      const opt = el('option', { value: pName, textContent: label });
+      if (pName === selectedPresetName) opt.selected = true;
+      mobilePresetSelect.appendChild(opt);
+    }
+    mobilePresetSelect.addEventListener('change', () => {
+      if (mobilePresetSelect.value && mobilePresetSelect.value !== selectedPresetName) {
+        openPreset(mobilePresetSelect.value);
+      }
+    });
+
+    const mobileNewBtn = el('button', {
+      type: 'button',
+      className: 'vw-btn vw-btn-sm vw-btn-cyan',
+      textContent: '+',
+      title: t('New Preset'),
+      'aria-label': t('New Preset'),
+      onClick: () => handleCreatePreset(),
+    });
+
+    const setActiveBtn = el('button', {
+      type: 'button',
+      className: isCurrentActive ? 'vw-btn vw-btn-sm' : 'vw-btn vw-btn-sm vw-btn-cyan',
+      textContent: isCurrentActive ? `★ ${t('ACTIVE')}` : t('Set Active'),
+      onClick: () => activatePreset(selectedPresetName),
+    });
+
+    const savePresetBtn = el('button', {
+      type: 'button',
+      className: 'vw-btn vw-btn-sm vw-btn-primary',
+      textContent: t('Save Preset'),
+      onClick: handleSavePreset,
+    });
+
+    const deletePresetBtn = el('button', {
+      type: 'button',
+      className: 'vw-btn vw-btn-sm vw-btn-danger',
+      textContent: t('Delete'),
+      onClick: handleDeletePreset,
+    });
+
     frag.appendChild(
       el(
         'div',
-        { className: 'vw-section-title' },
-        el('span', { textContent: t('Preset: ${name}', { name: selectedPresetName }) }),
+        { className: 'vw-preset-header-bar' },
         el(
           'div',
-          { className: 'vw-row-wrap' },
-          el('button', {
-            type: 'button',
-            className: 'vw-btn vw-btn-sm vw-btn-cyan',
-            textContent: t('Set Active'),
-            onClick: () => activatePreset(selectedPresetName),
-          }),
-          el('button', {
-            type: 'button',
-            className: 'vw-btn vw-btn-sm vw-btn-primary',
-            textContent: t('Save Preset'),
-            onClick: handleSavePreset,
-          }),
-          el('button', {
-            type: 'button',
-            className: 'vw-btn vw-btn-sm vw-btn-danger',
-            textContent: t('Delete'),
-            onClick: handleDeletePreset,
-          }),
+          { className: 'vw-preset-desktop-title vw-section-title' },
+          el('span', { textContent: t('Preset: ${name}', { name: selectedPresetName }) }),
         ),
+        el(
+          'div',
+          { className: 'vw-preset-mobile-picker' },
+          mobilePresetSelect,
+          mobileNewBtn,
+        ),
+        el('div', { className: 'vw-preset-header-actions' }, setActiveBtn, savePresetBtn, deletePresetBtn),
       ),
     );
 
-    // Sampler Parameters Card
+    // Sampler Parameters Card (collapsible accordion with live compact summary on mobile, open on desktop)
     const streamToggle = el('input', {
       type: 'checkbox',
       checked: presetData.stream_openai !== false,
@@ -479,55 +546,182 @@ export function createPresetsView() {
       presetData.stream_openai = streamToggle.checked;
     });
 
-    const samplerCard = el(
-      'div',
-      { className: 'vw-card vw-field' },
+    const samplerSummaryPill = el('span', { className: 'vw-pill vw-pill-cyan vw-mono vw-sampler-summary-pill' });
+    const updateSamplerSummary = () => {
+      const temp = presetData.temperature ?? 1.0;
+      const topP = presetData.top_p ?? 1.0;
+      const maxCtx = presetData.openai_max_context ?? 8192;
+      const maxTok = presetData.openai_max_tokens ?? 1024;
+      samplerSummaryPill.textContent = `T ${temp} · P ${topP} · ${maxCtx}/${maxTok}`;
+    };
+    updateSamplerSummary();
+
+    const samplerDetails = el(
+      'details',
+      { className: 'vw-card vw-preset-sampler-details', open: window.innerWidth > 860 },
       el(
-        'div',
-        { className: 'vw-section-title' },
-        el('span', { textContent: t('Sampler & Context Budget') }),
-        el('label', { className: 'vw-toggle' }, streamToggle, t('Stream Responses (SSE)')),
+        'summary',
+        { className: 'vw-preset-sampler-summary' },
+        el('span', { className: 'vw-preset-sampler-title', textContent: t('Sampler & Context Budget') }),
+        samplerSummaryPill,
       ),
       el(
         'div',
-        { className: 'vw-grid-3' },
-        makeNumberField(t('Temperature'), presetData.temperature ?? 1.0, 0.05, 0, 2, (v) => {
-          presetData.temperature = v;
-        }),
-        makeNumberField(t('Top P'), presetData.top_p ?? 1.0, 0.01, 0, 1, (v) => {
-          presetData.top_p = v;
-        }),
-        makeNumberField(t('Frequency Penalty'), presetData.frequency_penalty ?? 0, 0.05, -2, 2, (v) => {
-          presetData.frequency_penalty = v;
-        }),
-      ),
-      el(
-        'div',
-        { className: 'vw-grid-3' },
-        makeNumberField(t('Presence Penalty'), presetData.presence_penalty ?? 0, 0.05, -2, 2, (v) => {
-          presetData.presence_penalty = v;
-        }),
-        makeNumberField(t('Max Context (Tokens)'), presetData.openai_max_context ?? 8192, 256, 512, 2000000, (v) => {
-          presetData.openai_max_context = Math.round(v);
-        }),
-        makeNumberField(t('Max Response Tokens'), presetData.openai_max_tokens ?? 1024, 64, 16, 128000, (v) => {
-          presetData.openai_max_tokens = Math.round(v);
-        }),
+        { className: 'vw-preset-sampler-body vw-field' },
+        el(
+          'div',
+          { className: 'vw-row-wrap', style: { 'justify-content': 'space-between' } },
+          el('label', { className: 'vw-toggle' }, streamToggle, t('Stream Responses (SSE)')),
+        ),
+        el(
+          'div',
+          { className: 'vw-sampler-grid' },
+          makeNumberField(t('Temperature'), presetData.temperature ?? 1.0, 0.05, 0, 2, (v) => {
+            presetData.temperature = v;
+            updateSamplerSummary();
+          }),
+          makeNumberField(t('Top P'), presetData.top_p ?? 1.0, 0.01, 0, 1, (v) => {
+            presetData.top_p = v;
+            updateSamplerSummary();
+          }),
+          makeNumberField(t('Frequency Penalty'), presetData.frequency_penalty ?? 0, 0.05, -2, 2, (v) => {
+            presetData.frequency_penalty = v;
+          }),
+          makeNumberField(t('Presence Penalty'), presetData.presence_penalty ?? 0, 0.05, -2, 2, (v) => {
+            presetData.presence_penalty = v;
+          }),
+          makeNumberField(t('Max Context (Tokens)'), presetData.openai_max_context ?? 8192, 256, 512, 2000000, (v) => {
+            presetData.openai_max_context = Math.round(v);
+            updateSamplerSummary();
+          }),
+          makeNumberField(t('Max Response Tokens'), presetData.openai_max_tokens ?? 1024, 64, 16, 128000, (v) => {
+            presetData.openai_max_tokens = Math.round(v);
+            updateSamplerSummary();
+          }),
+        ),
       ),
     );
-    frag.appendChild(samplerCard);
+    frag.appendChild(samplerDetails);
 
     // Prompt Order + Prompt Editor Card
     const orderList = getPromptOrderList(presetData);
     const promptById = new Map((presetData.prompts || []).map((p) => [p.identifier, p]));
 
-    const orderContainer = el('div', { className: 'vw-field' });
-    const promptDetailContainer = el('div', { className: 'vw-field' });
+    const promptFilterInput = el('input', {
+      type: 'search',
+      className: 'vw-input vw-prompt-filter-input',
+      value: promptFilterQuery,
+      placeholder: t('Search'),
+      'aria-label': t('Search'),
+    });
+
+    const orderContainer = el('div', { className: 'vw-prompt-order-list' });
+    const promptDetailContainer = el('div', { className: 'vw-field vw-prompt-detail-inline' });
+
+    const openPromptEditModal = (def, orderItem) => {
+      if (!def || def.marker) {
+        showToast(t('This is a dynamic SillyTavern insertion marker. Toggle or reorder it in Prompt Order to control where it appears.'), 'info');
+        return;
+      }
+
+      const nameIn = el('input', { type: 'text', className: 'vw-input', value: String(def.name || '') });
+      const roleSel = el('select', { className: 'vw-select' });
+      for (const r of ['system', 'user', 'assistant']) {
+        const opt = el('option', { value: r, textContent: r.toUpperCase() });
+        if ((def.role || 'system') === r) opt.selected = true;
+        roleSel.appendChild(opt);
+      }
+      const enabledChk = el('input', { type: 'checkbox', checked: Boolean(orderItem?.enabled) });
+      const contentIn = el('textarea', {
+        className: 'vw-textarea vw-mono vw-prompt-modal-textarea',
+        rows: 12,
+        value: String(def.content || ''),
+        placeholder: t('Prompt content (supports {{char}}, {{user}}, {{persona}} macros)...'),
+      });
+
+      const syncDraftFromModal = () => {
+        def.name = nameIn.value;
+        def.role = roleSel.value;
+        def.content = contentIn.value;
+        if (orderItem) orderItem.enabled = enabledChk.checked;
+      };
+      nameIn.addEventListener('input', syncDraftFromModal);
+      roleSel.addEventListener('change', syncDraftFromModal);
+      enabledChk.addEventListener('change', syncDraftFromModal);
+      contentIn.addEventListener('input', syncDraftFromModal);
+
+      const body = el(
+        'div',
+        { className: 'vw-field' },
+        el(
+          'div',
+          { className: 'vw-prompt-modal-meta' },
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Name') }), nameIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Role') }), roleSel),
+        ),
+        el('label', { className: 'vw-toggle' }, enabledChk, t('Enabled')),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Prompt Template') }), contentIn),
+      );
+
+      const closeBtn = el('button', { type: 'button', className: 'vw-btn', textContent: t('Close') });
+      const saveBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-primary', textContent: t('Save Preset') });
+      const footerBtns = [];
+
+      if (!def.system_prompt) {
+        const delPromptBtn = el('button', {
+          type: 'button',
+          className: 'vw-btn vw-btn-danger',
+          style: { 'margin-inline-end': 'auto' },
+          textContent: t('Delete'),
+        });
+        footerBtns.push(delPromptBtn);
+        delPromptBtn.addEventListener('click', () => {
+          const pIdx = presetData.prompts.findIndex((p) => p.identifier === def.identifier);
+          if (pIdx >= 0) presetData.prompts.splice(pIdx, 1);
+          const oIdx = orderList.findIndex((o) => o.identifier === def.identifier);
+          if (oIdx >= 0) orderList.splice(oIdx, 1);
+          promptById.delete(def.identifier);
+          if (selectedPromptId === def.identifier) {
+            selectedPromptId = orderList[0]?.identifier || '';
+          }
+          modal.close();
+          renderOrderAndDetail();
+        });
+      }
+      footerBtns.push(closeBtn, saveBtn);
+
+      const modal = openModal({
+        title: def.name || t('Edit Prompt: ${id}', { id: def.identifier }),
+        body,
+        footer: footerBtns,
+        large: true,
+      });
+
+      closeBtn.addEventListener('click', () => {
+        syncDraftFromModal();
+        modal.close();
+        renderOrderAndDetail();
+      });
+
+      saveBtn.addEventListener('click', async () => {
+        syncDraftFromModal();
+        saveBtn.disabled = true;
+        await handleSavePreset();
+        modal.close();
+        renderOrderAndDetail();
+      });
+    };
 
     const renderOrderAndDetail = () => {
       const oFrag = document.createDocumentFragment();
+      const q = promptFilterQuery.trim().toLowerCase();
+
       orderList.forEach((item, idx) => {
         const def = promptById.get(item.identifier) || { identifier: item.identifier, name: item.identifier, marker: true };
+        if (q) {
+          const hay = `${def.name || ''} ${item.identifier || ''} ${def.content || ''}`.toLowerCase();
+          if (!hay.includes(q)) return;
+        }
         const isSel = item.identifier === selectedPromptId;
         const rowCls = ['vw-prompt-row'];
         if (isSel) rowCls.push('is-selected');
@@ -540,9 +734,24 @@ export function createPresetsView() {
           renderOrderAndDetail();
         });
 
+        const editBtn = !def.marker
+          ? el('button', {
+              type: 'button',
+              className: 'vw-btn vw-btn-xs vw-btn-cyan vw-prompt-op-btn',
+              textContent: '✎',
+              title: t('Edit'),
+              'aria-label': t('Edit'),
+              onClick: (ev) => {
+                ev.stopPropagation();
+                selectedPromptId = item.identifier;
+                openPromptEditModal(def, item);
+              },
+            })
+          : null;
+
         const upBtn = el('button', {
           type: 'button',
-          className: 'vw-btn vw-btn-xs',
+          className: 'vw-btn vw-btn-xs vw-prompt-op-btn',
           textContent: '↑',
           disabled: idx === 0,
           onClick: (ev) => {
@@ -556,7 +765,7 @@ export function createPresetsView() {
 
         const downBtn = el('button', {
           type: 'button',
-          className: 'vw-btn vw-btn-xs',
+          className: 'vw-btn vw-btn-xs vw-prompt-op-btn',
           textContent: '↓',
           disabled: idx === orderList.length - 1,
           onClick: (ev) => {
@@ -575,23 +784,29 @@ export function createPresetsView() {
               className: rowCls.join(' '),
               onClick: () => {
                 selectedPromptId = item.identifier;
-                renderOrderAndDetail();
+                if (window.innerWidth <= 860) {
+                  openPromptEditModal(def, item);
+                } else {
+                  renderOrderAndDetail();
+                }
               },
             },
             el(
               'div',
-              { className: 'vw-row', style: { 'min-width': '0' } },
+              { className: 'vw-prompt-row-left' },
               chk,
-              el('span', { className: 'vw-char-name', textContent: def.name || item.identifier }),
-              def.marker ? el('span', { className: 'vw-pill', textContent: t('MARKER') }) : el('span', { className: 'vw-pill vw-pill-violet', textContent: (def.role || 'system').toUpperCase() }),
+              el('span', { className: 'vw-char-name vw-prompt-title', textContent: def.name || item.identifier }),
+              def.marker
+                ? el('span', { className: 'vw-pill vw-prompt-badge', textContent: t('MARKER') })
+                : el('span', { className: 'vw-pill vw-pill-violet vw-prompt-badge', textContent: (def.role || 'system').toUpperCase() }),
             ),
-            el('div', { className: 'vw-row' }, upBtn, downBtn),
+            el('div', { className: 'vw-prompt-row-ops' }, editBtn, upBtn, downBtn),
           ),
         );
       });
       orderContainer.replaceChildren(oFrag);
 
-      // Selected Prompt Editor
+      // Selected Prompt Editor (Desktop inline editor; mobile uses full-screen modal above)
       const activeDef = promptById.get(selectedPromptId);
       if (!activeDef) {
         promptDetailContainer.replaceChildren(el('div', { className: 'vw-field-hint', textContent: t('Select a prompt entry above to inspect or edit.') }));
@@ -654,6 +869,11 @@ export function createPresetsView() {
       );
     };
 
+    promptFilterInput.addEventListener('input', () => {
+      promptFilterQuery = promptFilterInput.value;
+      renderOrderAndDetail();
+    });
+
     const addCustomPromptBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
@@ -668,11 +888,15 @@ export function createPresetsView() {
         if (!title) return;
         const id = `custom_${Date.now()}`;
         const newDef = { identifier: id, name: title, role: 'system', system_prompt: false, marker: false, content: '' };
+        const newOrderItem = { identifier: id, enabled: true };
         presetData.prompts.push(newDef);
         promptById.set(id, newDef);
-        orderList.push({ identifier: id, enabled: true });
+        orderList.push(newOrderItem);
         selectedPromptId = id;
         renderOrderAndDetail();
+        if (window.innerWidth <= 860) {
+          openPromptEditModal(newDef, newOrderItem);
+        }
       },
     });
 
@@ -683,6 +907,7 @@ export function createPresetsView() {
         'div',
         { className: 'vw-card vw-field' },
         el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Prompt Order Manager') }), addCustomPromptBtn),
+        promptFilterInput,
         orderContainer,
         promptDetailContainer,
       ),

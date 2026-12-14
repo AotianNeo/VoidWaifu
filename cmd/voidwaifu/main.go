@@ -81,6 +81,11 @@ func run(rawArgs []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		// Restore default OS signal handling immediately so a second Ctrl+C force-exits without delay.
+		stop()
+	}()
 
 	// Fast-path stateless commands without touching data directories.
 	if len(remaining) > 0 {

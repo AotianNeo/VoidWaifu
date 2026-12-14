@@ -506,12 +506,41 @@ printf '%s\\n' '{"type":"result","subtype":"success","result":"Claude replying c
       await shot(page, '10_worldinfo');
 
       // ------------------------------------------------------------
-      // 6. Engines & Presets View on Mobile
+      // 6. Engines & Presets View on Mobile (Segmented Tabs + Compact Sampler + Prompt Modal)
       // ------------------------------------------------------------
       await page.locator('[data-view="presets"]').click();
       await page.waitForTimeout(350);
-      record(await inspectLayout(page, '12_engines_presets_390'));
-      await shot(page, '11_engines_presets');
+      record(await inspectLayout(page, '12a_presets_mobile_tab_390'));
+      await shot(page, '11a_presets_mobile_list');
+
+      // Expand Sampler & Context Budget accordion (2-column compact grid)
+      await page.locator('.vw-preset-sampler-summary').click();
+      await page.waitForTimeout(150);
+      record(await inspectLayout(page, '12b_presets_sampler_open_390'));
+      await shot(page, '11b_presets_sampler_2col');
+      await page.locator('.vw-preset-sampler-summary').click();
+      await page.waitForTimeout(100);
+
+      // Tap Main Prompt row on mobile -> must open Prompt Editor Modal immediately
+      await page.locator('.vw-prompt-row').first().click();
+      await page.waitForSelector('.vw-modal .vw-prompt-modal-textarea', { timeout: 5000 });
+      await page.waitForTimeout(150);
+      record(await inspectLayout(page, '12c_presets_prompt_modal_390'));
+      await shot(page, '11c_presets_prompt_modal');
+      // Save directly from prompt modal footer
+      await page.locator('.vw-modal-foot .vw-btn-primary').click();
+      await page.waitForSelector('.vw-modal', { state: 'detached', timeout: 5000 });
+      await page.waitForTimeout(200);
+
+      // Switch to Engines sub-tab on mobile -> CLI Engine Matrix immediately at top
+      await page.locator('[data-preset-mobile-tab="engines"]').click();
+      await page.waitForTimeout(200);
+      const enginesVisible = await page.locator('.vw-engine-banner').isVisible();
+      if (!enginesVisible) {
+        findings.issues.push('[PRESETS-MOBILE-TABS] Engines sub-tab did not reveal CLI Engine panel');
+      }
+      record(await inspectLayout(page, '12d_engines_mobile_tab_390'));
+      await shot(page, '11d_presets_engines_tab');
 
       // ------------------------------------------------------------
       // 7. Cloud Sync View (including Recovery Key modal) on Mobile

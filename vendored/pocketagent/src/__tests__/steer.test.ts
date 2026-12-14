@@ -186,6 +186,8 @@ describe("steer hook command", () => {
   // Runs the hook command the way the CLIs do: through sh, with the hook input on stdin
   const runHook = async (engine: "claude" | "grok" | "agy", event: string, env: Record<string, string>, input = "{}") => {
     const pending = run("sh", ["-c", steerHookCommand(engine, event)], { env: { PATH: process.env.PATH ?? "", ...env } });
+    // Ignore benign EPIPE if sh exits before consuming stdin (e.g. outside PocketAgent).
+    pending.child.stdin?.on("error", () => {});
     pending.child.stdin?.end(input);
     const { stdout } = await pending;
     return JSON.parse(stdout);

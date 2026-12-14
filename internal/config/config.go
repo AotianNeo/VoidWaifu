@@ -22,12 +22,16 @@ type Config struct {
 	BasicAuthMode        bool
 	BasicAuthUser        BasicAuthUser
 	EnableUserAccounts   bool
-	EnableCORSProxy      bool
-	BrowserLaunchEnabled bool
-	RequestProxyEnabled  bool
-	RequestProxyURL      string
-	AllowKeysExposure    bool
-	Raw                  map[string]any
+	EnableCORSProxy             bool
+	BrowserLaunchEnabled        bool
+	BrowserLaunchBrowser        string
+	BrowserLaunchHostname       string
+	BrowserLaunchPort           int
+	BrowserLaunchAvoidLocalhost bool
+	RequestProxyEnabled         bool
+	RequestProxyURL             string
+	AllowKeysExposure           bool
+	Raw                         map[string]any
 }
 
 // BasicAuthUser stores optional HTTP Basic Auth credentials.
@@ -48,10 +52,14 @@ func DefaultConfig() *Config {
 		Whitelist:            []string{"::1", "127.0.0.1"},
 		BasicAuthMode:        false,
 		EnableUserAccounts:   false,
-		EnableCORSProxy:      false,
-		BrowserLaunchEnabled: false,
-		AllowKeysExposure:    false,
-		Raw:                  map[string]any{},
+		EnableCORSProxy:             false,
+		BrowserLaunchEnabled:        true,
+		BrowserLaunchBrowser:        "default",
+		BrowserLaunchHostname:       "auto",
+		BrowserLaunchPort:           -1,
+		BrowserLaunchAvoidLocalhost: false,
+		AllowKeysExposure:           false,
+		Raw:                         map[string]any{},
 	}
 }
 
@@ -115,6 +123,18 @@ func Load(configPath string, dataRootOverride string) (*Config, error) {
 	if v, ok := getBool(raw, "browserLaunch.enabled"); ok {
 		cfg.BrowserLaunchEnabled = v
 	}
+	if v, ok := getString(raw, "browserLaunch.browser"); ok && strings.TrimSpace(v) != "" {
+		cfg.BrowserLaunchBrowser = strings.TrimSpace(v)
+	}
+	if v, ok := getString(raw, "browserLaunch.hostname"); ok && strings.TrimSpace(v) != "" {
+		cfg.BrowserLaunchHostname = strings.TrimSpace(v)
+	}
+	if v, ok := getInt(raw, "browserLaunch.port"); ok {
+		cfg.BrowserLaunchPort = v
+	}
+	if v, ok := getBool(raw, "browserLaunch.avoidLocalhost"); ok {
+		cfg.BrowserLaunchAvoidLocalhost = v
+	}
 	if v, ok := getBool(raw, "allowKeysExposure"); ok {
 		cfg.AllowKeysExposure = v
 	}
@@ -145,6 +165,26 @@ func Load(configPath string, dataRootOverride string) (*Config, error) {
 	}
 	if v := firstEnv("VOIDWAIFU_ALLOWKEYSEXPOSURE", "SILLYTAVERN_ALLOWKEYSEXPOSURE"); v != "" {
 		cfg.AllowKeysExposure = parseBool(v)
+	}
+	if v := firstEnv("VOIDWAIFU_BROWSERLAUNCH_ENABLED", "SILLYTAVERN_BROWSERLAUNCH_ENABLED"); v != "" {
+		cfg.BrowserLaunchEnabled = parseBool(v)
+	}
+	if v := firstEnv("VOIDWAIFU_NO_BROWSER"); v != "" && parseBool(v) {
+		cfg.BrowserLaunchEnabled = false
+	}
+	if v := firstEnv("VOIDWAIFU_BROWSERLAUNCH_BROWSER", "SILLYTAVERN_BROWSERLAUNCH_BROWSER"); v != "" {
+		cfg.BrowserLaunchBrowser = v
+	}
+	if v := firstEnv("VOIDWAIFU_BROWSERLAUNCH_HOSTNAME", "SILLYTAVERN_BROWSERLAUNCH_HOSTNAME"); v != "" {
+		cfg.BrowserLaunchHostname = v
+	}
+	if v := firstEnv("VOIDWAIFU_BROWSERLAUNCH_PORT", "SILLYTAVERN_BROWSERLAUNCH_PORT"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil {
+			cfg.BrowserLaunchPort = p
+		}
+	}
+	if v := firstEnv("VOIDWAIFU_BROWSERLAUNCH_AVOIDLOCALHOST", "SILLYTAVERN_BROWSERLAUNCH_AVOIDLOCALHOST"); v != "" {
+		cfg.BrowserLaunchAvoidLocalhost = parseBool(v)
 	}
 
 	if dataRootOverride != "" {

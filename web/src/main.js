@@ -64,7 +64,7 @@ async function boot() {
     'aria-label': t('Toggle navigation drawer'),
     textContent: '☰',
     onClick: () => {
-      if (store.view !== 'chat') {
+      if (store.view !== 'chat' && store.view !== 'rooms') {
         store.view = 'chat';
         emitState('view');
       }
@@ -79,7 +79,7 @@ async function boot() {
     'div',
     { className: 'vw-brand' },
     el('img', { className: 'vw-brand-logo', src: '/assets/logo.svg', alt: 'VoidWaifu' }),
-    el('span', { textContent: 'VoidWaifu' }),
+    el('span', { className: 'vw-brand-name', textContent: 'VoidWaifu' }),
     versionBadge,
   );
 
@@ -134,20 +134,27 @@ async function boot() {
   });
 
   let currentTheme = document.documentElement.dataset.theme === 'obsidian' ? 'obsidian' : 'light';
-  const themeBtn = el('button', {
-    type: 'button',
-    className: 'vw-btn vw-btn-sm vw-mono',
-    title: t('Toggle Light / Dark theme'),
-    textContent: currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`,
-    onClick: () => {
-      applyTheme(currentTheme === 'light' ? 'obsidian' : 'light', true);
+  const themeIconEl = el('span', { className: 'vw-theme-icon', textContent: currentTheme === 'light' ? '☾' : '☀' });
+  const themeLabelEl = el('span', { className: 'vw-theme-label', textContent: currentTheme === 'light' ? t('Dark') : t('Light') });
+  const themeBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'vw-btn vw-btn-sm vw-mono vw-theme-btn',
+      title: t('Toggle Light / Dark theme'),
+      onClick: () => {
+        applyTheme(currentTheme === 'light' ? 'obsidian' : 'light', true);
+      },
     },
-  });
+    themeIconEl,
+    themeLabelEl,
+  );
 
   function applyTheme(theme, persist) {
     currentTheme = theme === 'obsidian' ? 'obsidian' : 'light';
     document.documentElement.dataset.theme = currentTheme;
-    themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
+    themeIconEl.textContent = currentTheme === 'light' ? '☾' : '☀';
+    themeLabelEl.textContent = currentTheme === 'light' ? t('Dark') : t('Light');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', currentTheme === 'light' ? '#F4F5F8' : '#09090D');
@@ -159,7 +166,7 @@ async function boot() {
 
   const quickJumpBtn = el('button', {
     type: 'button',
-    className: 'vw-btn vw-btn-sm vw-mono',
+    className: 'vw-btn vw-btn-sm vw-mono vw-quick-jump-btn',
     title: t('Quick character filter (Cmd/Ctrl+K)'),
     textContent: '⌘K',
     onClick: () => focusQuickFilter(),
@@ -778,7 +785,8 @@ async function boot() {
     }
     statusPill.title = t('Backend health status');
     themeBtn.title = t('Toggle Light / Dark theme');
-    themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
+    themeIconEl.textContent = currentTheme === 'light' ? '☾' : '☀';
+    themeLabelEl.textContent = currentTheme === 'light' ? t('Dark') : t('Light');
     quickJumpBtn.title = t('Quick character filter (Cmd/Ctrl+K)');
     langSelect.setAttribute('aria-label', t('Language'));
     langSelect.title = t('Language');

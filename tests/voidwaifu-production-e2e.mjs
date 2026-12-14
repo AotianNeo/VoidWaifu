@@ -144,9 +144,9 @@ printf '%s\\n' '{"type":"result","subtype":"success","result":"CLAUDE_ARENA_REPL
   const port = 18971;
   const baseUrl = `http://127.0.0.1:${port}`;
   const bootStart = Date.now();
-  const proc = spawn('./voidwaifu', ['serve', '--no-import-prompt', '--data-root', dataDir, '--host', '127.0.0.1', '--port', String(port)], {
+  const proc = spawn('./voidwaifu', ['serve', '--no-import-prompt', '--no-browser', '--data-root', dataDir, '--host', '127.0.0.1', '--port', String(port)], {
     cwd: REPO,
-    env: { ...process.env, VOIDWAIFU_NO_IMPORT_PROMPT: '1', PATH: binDir + ':' + process.env.PATH },
+    env: { ...process.env, VOIDWAIFU_NO_IMPORT_PROMPT: '1', VOIDWAIFU_NO_BROWSER: '1', PATH: binDir + ':' + process.env.PATH },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -491,24 +491,73 @@ printf '%s\\n' '{"type":"result","subtype":"success","result":"CLAUDE_ARENA_REPL
       await lightBtn.click();
       await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
 
-      // Mobile viewport 390x844 responsive check + zero horizontal overflow
+      // Mobile viewport 390x844 responsive check + zero horizontal overflow + vertical content budget
       await page.setViewportSize({ width: 390, height: 844 });
       await page.locator('[data-view="chat"]').click();
       await page.waitForTimeout(250);
-      const mobileCheck = await page.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        hasMobileBtn: Boolean(document.querySelector('.vw-mobile-menu-btn')),
-      }));
+      const mobileCheck = await page.evaluate(() => {
+        const topbar = document.querySelector('.vw-topbar')?.getBoundingClientRect().height || 0;
+        const header = document.querySelector('.vw-chat-header')?.getBoundingClientRect().height || 0;
+        const composer = document.querySelector('.vw-composer-wrap')?.getBoundingClientRect().height || 0;
+        const stream = document.querySelector('#chat-stream')?.getBoundingClientRect().height || 0;
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          hasMobileBtn: Boolean(document.querySelector('.vw-mobile-menu-btn')),
+          topbarPx: Math.round(topbar),
+          headerPx: Math.round(header),
+          composerPx: Math.round(composer),
+          streamPx: Math.round(stream),
+          contentSharePct: Math.round((stream / window.innerHeight) * 1000) / 10,
+        };
+      });
       assert(
         mobileCheck.scrollWidth <= mobileCheck.innerWidth + 2,
         `Mobile horizontal overflow detected: scrollWidth=${mobileCheck.scrollWidth} > innerWidth=${mobileCheck.innerWidth}`,
       );
+      assert(
+        mobileCheck.contentSharePct >= 78,
+        `Mobile Chat vertical content area too small: ${mobileCheck.contentSharePct}% (stream=${mobileCheck.streamPx}px, topbar=${mobileCheck.topbarPx}px, header=${mobileCheck.headerPx}px, composer=${mobileCheck.composerPx}px)`,
+      );
+
+      // Verify gear toggle expands & collapses mobile chat header options cleanly
+      await page.locator('.vw-header-meta-toggle').click();
+      await page.waitForTimeout(100);
+      const expandedMetaVisible = await page.locator('.vw-chat-header-meta').isVisible();
+      assert(expandedMetaVisible, 'Mobile header gear toggle did not expand options');
+      await page.locator('.vw-header-meta-toggle').click();
+      await page.waitForTimeout(100);
+
+      // Verify Mobile Arena view also uses slide-out sidebar drawer with generous vertical content space
+      await page.locator('[data-view="rooms"]').click();
+      await page.waitForTimeout(250);
+      const mobileArenaCheck = await page.evaluate(() => {
+        const stream = document.querySelector('#room-stream')?.getBoundingClientRect().height || 0;
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          streamPx: Math.round(stream),
+          contentSharePct: Math.round((stream / window.innerHeight) * 1000) / 10,
+        };
+      });
+      assert(
+        mobileArenaCheck.scrollWidth <= mobileArenaCheck.innerWidth + 2,
+        `Mobile Arena horizontal overflow: ${mobileArenaCheck.scrollWidth} > ${mobileArenaCheck.innerWidth}`,
+      );
+      assert(
+        mobileArenaCheck.contentSharePct >= 70,
+        `Mobile Arena vertical content area too small: ${mobileArenaCheck.contentSharePct}% (${mobileArenaCheck.streamPx}px)`,
+      );
+
       report.domains.crossCutting = {
         ok: true,
         rtlVerified: true,
         themePersistedAcrossReload: true,
         mobileZeroOverflow: true,
+        mobileChatContentSharePct: mobileCheck.contentSharePct,
+        mobileChatChromePx: mobileCheck.topbarPx + mobileCheck.headerPx + mobileCheck.composerPx,
+        mobileArenaContentSharePct: mobileArenaCheck.contentSharePct,
       };
 
       // Final Zero-Error Gate

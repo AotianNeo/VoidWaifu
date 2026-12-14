@@ -29,8 +29,12 @@ type globalFlags struct {
 	hostSet    bool
 	listen         bool
 	listenSet      bool
-	devWebDir      string
-	noImportPrompt bool
+	devWebDir         string
+	noImportPrompt    bool
+	browserLaunchSet  bool
+	browserLaunch     bool
+	browserApp        string
+	browserAppSet     bool
 }
 
 func main() {
@@ -67,6 +71,12 @@ func run(rawArgs []string) int {
 	}
 	if gf.hostSet {
 		cfg.Host = gf.host
+	}
+	if gf.browserLaunchSet {
+		cfg.BrowserLaunchEnabled = gf.browserLaunch
+	}
+	if gf.browserAppSet {
+		cfg.BrowserLaunchBrowser = gf.browserApp
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -249,6 +259,35 @@ func parseGlobalFlags(args []string) (globalFlags, []string, error) {
 			gf.devWebDir = v
 		case "no-import-prompt":
 			gf.noImportPrompt = true
+		case "no-browser":
+			gf.browserLaunch = false
+			gf.browserLaunchSet = true
+		case "browser-launch-enabled", "browserlaunchenabled":
+			if hasEq {
+				b, err := strconv.ParseBool(strings.TrimSpace(val))
+				if err != nil {
+					return gf, nil, fmt.Errorf("invalid --browser-launch-enabled value %q: %w", val, err)
+				}
+				gf.browserLaunch = b
+			} else {
+				gf.browserLaunch = true
+			}
+			gf.browserLaunchSet = true
+		case "browser":
+			v, err := consumeValue()
+			if err != nil {
+				return gf, nil, err
+			}
+			trimmed := strings.TrimSpace(v)
+			if strings.EqualFold(trimmed, "false") || trimmed == "0" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "off") {
+				gf.browserLaunch = false
+				gf.browserLaunchSet = true
+			} else {
+				gf.browserApp = trimmed
+				gf.browserAppSet = true
+				gf.browserLaunch = true
+				gf.browserLaunchSet = true
+			}
 		default:
 			rest = append(rest, arg)
 		}

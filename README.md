@@ -8,7 +8,7 @@ VoidWaifu is built as a drop-in high-performance replacement for SillyTavern tha
 
 ## Highlights
 
-- **Single Native Binary (`CGO_ENABLED=0`, ~11 MB)** — Zero Node.js runtime, ~74 ms warm startup, ~67 ms browser first paint, 53.6 KiB Brotli-compressed embedded Web UI.
+- **Single Native Binary (`CGO_ENABLED=0`, ~11 MB)** — Zero Node.js runtime, ~74 ms warm startup, ~67 ms browser first paint, 55.3 KiB Brotli-compressed embedded Web UI, automatic browser launch on startup (matching SillyTavern's `browserLaunch` config), and zero-rebuild launch via `./start.sh` / `Start.bat` whenever sources are unchanged.
 - **Automatic SillyTavern Detection & Safe Import on Startup** — On first launch, VoidWaifu automatically scans common local SillyTavern directories and asks (both in the terminal and in the Web UI) whether to safely copy your existing characters, chats, World Info lorebooks, OpenAI presets, groups, `settings.json`, and `secrets.json` without ever modifying your original SillyTavern installation.
 - **Zero-Truncation 60 FPS Long Conversations** — All messages stay mounted in the live DOM so native `Ctrl+F` / `Cmd+F` searches from message `#1` to `#1,500+`. Instant tail paint (~78 ms) + progressive `requestAnimationFrame` hydration (~521 ms for 1,500 messages) + O(1) append-only `.jsonl` persistence with optimistic tail-hash concurrency checks.
 - **100% CLI-Engine-Only Inference (Zero Direct HTTP LLM Calls)** —
@@ -22,7 +22,7 @@ VoidWaifu is built as a drop-in high-performance replacement for SillyTavern tha
 - **Headless Agent Engine (`voidwaifu exec` & `voidwaifu rpc`)** — Codex-style NDJSON lifecycle streaming (`voidwaifu exec --json -c Seraphina -C /repo "prompt"`) and persistent stdio JSON-RPC 2.0 daemon (`voidwaifu rpc`) for external orchestrators.
 - **Compromise-Resilient Zero-Knowledge Encrypted Cloud Sync** — Supports Google Drive (`appDataFolder` / folder), Google Cloud Storage (pure-Go RS256 Service Account JWT / OAuth2), and Local Mirror with Dual-Factor Root Key (64 MiB Argon2id + 256-bit `vwk1-...` offline Recovery Key), Post-Quantum Hybrid KEM (`ML-KEM-768` NIST FIPS 203 + `X25519`), One-Way HKDF Hash Ratchet Forward Secrecy, per-chunk `XChaCha20-Poly1305` AEAD, Padme length hiding, HMAC-SHA256 blinded remote object names, Ed25519 anti-rollback signed manifests, and isolated `secrets.json` domain encryption.
 - **Vendored PocketAgent Drop-In Bridge** — Includes vendored `happy-shine/pocketagent` under `vendored/pocketagent/` with native 5th engine `voidwaifu` and Go process supervision (`voidwaifu pa ...`).
-- **Porcelain Light Default UI + 17 Languages (with RTL)** — Pure DOM construction (`0` `innerHTML`, `0` `localStorage`), 1-click Light/Obsidian Dark toggle persisted to `settings.json`, and full 17-language SillyTavern-compatible i18n with automatic RTL layout for `ar-sa`.
+- **Porcelain Light Default UI + Compact Mobile Layout + 17 Languages (with RTL)** — Pure DOM construction (`0` `innerHTML`, `0` `localStorage`), 1-click Light/Obsidian Dark toggle persisted to `settings.json`, ultra-compact mobile layout dedicating >80% of vertical screen space to conversation content (collapsible header controls, single-row composer, slide-out drawers for Chat and Arena), and full 17-language SillyTavern-compatible i18n with automatic RTL layout for `ar-sa`.
 
 ---
 
@@ -43,8 +43,11 @@ VoidWaifu is built as a drop-in high-performance replacement for SillyTavern tha
 git clone https://github.com/AotianNeo/VoidWaifu.git
 cd VoidWaifu
 
-# Build and start immediately (auto-rebuilds when Go/Web sources change)
+# Build once and start immediately — skips recompiling automatically when code hasn't changed,
+# and opens http://127.0.0.1:8000 in your browser automatically (like SillyTavern).
 ./start.sh
+# On Windows:
+# Start.bat
 ```
 
 Or compile the single static binary manually:
@@ -54,7 +57,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o voidwaifu ./cmd/voidwaifu
 ./voidwaifu serve
 ```
 
-Open `http://127.0.0.1:8000` in your browser.
+VoidWaifu automatically opens `http://127.0.0.1:8000` in your default browser on desktop startup (respecting `browserLaunch.*` in `config.yaml`, and automatically suppressed in CI, containers, or headless Linux). Pass `--no-browser` (or `VOIDWAIFU_NO_BROWSER=1`) to run headless, `--browser chrome|firefox|edge|brave|safari` to pick a specific browser, or `./start.sh --rebuild` to force recompilation.
 
 ### Automatic SillyTavern Migration
 

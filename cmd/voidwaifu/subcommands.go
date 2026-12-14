@@ -398,6 +398,7 @@ Core Commands:
   sync <status|init|sync|...>   Zero-knowledge post-quantum Google Cloud encrypted sync (Drive / GCS)
   pa | pocketagent <args...>    Drop-in in-place replacement proxy for vendored PocketAgent Gateway
   engines                       Inspect detected local CLI execution engines & routing table
+  import-st [flags]             Scan and safely import an existing SillyTavern installation
   characters <list|get>         Inspect SillyTavern-compatible V2/V3 PNG character cards
   chats <list|get|search>       Inspect SillyTavern-compatible .jsonl chat histories
   worldinfo <list|get|scan>     Inspect and test World Info lorebooks
@@ -418,6 +419,9 @@ Global Flags:
   --port <port>                 HTTP server port (default: 8000)
   --host <addr>                 Bind host (default: 127.0.0.1)
   --listen                      Listen on 0.0.0.0
+  --no-browser                  Disable automatically opening the Web UI in your browser
+  --browser <name>              Browser to launch (default, chrome, firefox, edge, brave, safari)
+  --no-import-prompt            Skip the first-run SillyTavern auto-scan terminal prompt
   --dev-web <dir>               Serve web UI from disk instead of embedded bundle
 `, config.AppVersion)
 }

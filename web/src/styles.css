@@ -927,11 +927,35 @@ a:hover {
   max-width: 320px;
 }
 
+.vw-chat-header-id,
+.vw-chat-header > .vw-chat-header-titles {
+  margin-inline-end: auto;
+}
+
+.vw-chat-header-quick {
+  display: contents;
+}
+
 .vw-chat-header-meta {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.vw-header-meta-toggle,
+.vw-composer-mobile-action {
+  display: none;
+}
+
+.vw-header-meta-toggle.is-active {
+  background: var(--btn-accent-bg);
+  border-color: var(--accent-violet);
+  color: var(--btn-accent-text);
+}
+
+.vw-arena-mention-bar:empty {
+  display: none;
 }
 
 .vw-hydrate-banner {
@@ -2668,21 +2692,67 @@ a:hover {
 }
 
 @media (max-width: 860px) {
-  .vw-mobile-menu-btn {
-    display: inline-flex;
+  :root,
+  :root[data-theme="light"],
+  :root[data-theme="obsidian"] {
+    --topbar-h: 40px;
   }
 
+  .vw-mobile-menu-btn {
+    display: inline-flex;
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .vw-brand-name,
   .vw-brand-version,
-  .vw-status-text-hide-sm {
+  .vw-status-text-hide-sm,
+  .vw-quick-jump-btn,
+  .vw-theme-label {
     display: none;
   }
 
   .vw-topbar {
-    padding: 0 10px;
-    gap: 6px;
+    padding: 0 6px;
+    gap: 5px;
+  }
+
+  .vw-topbar-left {
+    gap: 5px;
+  }
+
+  .vw-brand {
+    gap: 0;
+  }
+
+  .vw-brand-logo {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+  }
+
+  .vw-topbar-right {
+    gap: 4px;
+  }
+
+  .vw-theme-btn {
+    padding: 4px 7px;
+    min-width: 28px;
+    height: 28px;
+  }
+
+  .vw-status-pill {
+    padding: 4px 5px;
+    height: 28px;
   }
 
   .vw-nav {
+    flex: 1;
+    min-width: 0;
+    padding: 2px;
+    gap: 2px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -2692,15 +2762,17 @@ a:hover {
   }
 
   .vw-nav-btn {
-    padding: 5px 8px;
+    padding: 4px 7px;
     font-size: 11px;
+    letter-spacing: 0.02em;
   }
 
   .vw-lang-select {
-    max-width: 96px;
-    min-width: 72px;
-    padding: 4px 6px;
-    font-size: 11px;
+    max-width: 68px;
+    min-width: 52px;
+    height: 28px;
+    padding: 2px 4px;
+    font-size: 10.5px;
   }
 
   .vw-sidebar {
@@ -2709,9 +2781,11 @@ a:hover {
     bottom: 0;
     left: 0;
     width: min(86vw, 320px);
+    max-height: none;
     transform: translateX(-104%);
     transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
     box-shadow: var(--shadow-hard);
+    z-index: 25;
   }
 
   .vw-sidebar.is-open {
@@ -2729,56 +2803,282 @@ a:hover {
     z-index: 20;
   }
 
+  /* Compact single-row mobile chat & arena header (expands on gear tap) */
+  .vw-chat-header {
+    padding: 4px 8px;
+    gap: 4px 6px;
+  }
+
+  .vw-chat-header-id {
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .vw-chat-header-titles {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .vw-chat-header-avatar {
+    width: 24px;
+    height: 24px;
+  }
+
+  .vw-chat-header-char {
+    font-size: 13px;
+    gap: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vw-chat-header-char > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vw-chat-header-char .vw-pill {
+    padding: 1px 5px;
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .vw-chat-header-file {
+    display: none;
+    font-size: 10px;
+    max-width: 100%;
+  }
+
+  .vw-chat-header.is-meta-open .vw-chat-header-file {
+    display: block;
+  }
+
+  .vw-header-meta-toggle {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    font-size: 13px;
+  }
+
+  .vw-chat-header-quick {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    order: 2;
+  }
+
+  .vw-chat-header-meta {
+    display: none;
+    order: 3;
+    flex-basis: 100%;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+    gap: 5px;
+  }
+
+  .vw-chat-header.is-meta-open .vw-chat-header-meta {
+    display: flex;
+  }
+
+  /* Compact mobile composer — hide desktop hint/Enter bar, keep single sleek row */
+  .vw-composer-wrap {
+    padding: 5px 6px calc(5px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .vw-composer-inner {
+    gap: 4px;
+  }
+
+  .vw-composer-box {
+    padding: 4px 6px;
+    gap: 5px;
+    align-items: flex-end;
+  }
+
+  .vw-composer-input {
+    min-height: 32px;
+    max-height: 110px;
+    padding: 5px 4px;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  .vw-composer-box .vw-btn-primary {
+    padding: 5px 10px;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .vw-composer-mobile-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    min-width: 30px;
+    padding: 0 7px;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .vw-composer-bar {
+    display: none;
+  }
+
+  /* Compact message stream & cards for maximum readable text */
+  #chat-stream,
+  .vw-room-stream {
+    padding: 6px 6px 10px;
+    gap: 6px;
+  }
+
+  .vw-msg {
+    grid-template-columns: 24px minmax(0, 1fr);
+    gap: 6px;
+    padding: 7px 9px;
+  }
+
+  .vw-msg-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 10px;
+  }
+
+  .vw-msg-main {
+    gap: 3px;
+  }
+
+  .vw-msg-head {
+    min-height: 20px;
+    gap: 4px;
+  }
+
+  .vw-msg-author-row {
+    gap: 5px;
+  }
+
+  .vw-msg-author {
+    font-size: 12.5px;
+  }
+
+  .vw-msg-body {
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+
+  .vw-md p {
+    margin-bottom: 0.45em;
+  }
+
+  .vw-msg-footer {
+    padding-top: 2px;
+    font-size: 10.5px;
+  }
+
+  /* Compact Multi-Agent Arena on mobile (drawer sidebar + single-row scrollable roster) */
+  .vw-arena-layout {
+    flex-direction: row;
+    overflow: hidden;
+  }
+
+  .vw-arena-sidebar {
+    width: min(86vw, 320px);
+    max-height: none;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+
+  .vw-arena-roster-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 4px 8px;
+    gap: 5px;
+  }
+
+  .vw-arena-roster-bar::-webkit-scrollbar,
+  .vw-arena-mention-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vw-arena-ask-pill {
+    padding: 2px 6px;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .vw-arena-mention-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+
+  .vw-arena-mention-bar > * {
+    flex-shrink: 0;
+  }
+
+  .vw-arena-config-pane {
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: none;
+    z-index: 26;
+    border-left: 0;
+    border-bottom: 0;
+  }
+
+  /* Compact split management views (Characters, World Info, Engines, Sync, PocketAgent) */
   .vw-view-split {
     flex-direction: column;
     overflow-y: auto;
   }
 
-  .vw-pane-left,
-  .vw-pane-right {
+  .vw-pane-left:not(.vw-sidebar),
+  .vw-pane-right:not(.vw-arena-config-pane) {
     width: 100%;
     border-right: 0;
     border-left: 0;
     border-bottom: 1px solid var(--border);
-    max-height: 44vh;
+    max-height: 26vh;
+    padding: 8px;
+    gap: 6px;
     flex-shrink: 0;
   }
 
   .vw-pane-main {
     overflow: visible;
-    padding: 14px;
+    padding: 10px 8px 18px;
+    gap: 10px;
+  }
+
+  .vw-card {
+    padding: 10px;
+  }
+
+  .vw-section-title {
+    margin-bottom: 6px;
+  }
+
+  .vw-pa-panel {
+    min-height: 260px;
+  }
+
+  .vw-pa-yaml-editor,
+  .vw-pa-log-console {
+    min-height: 200px;
   }
 
   .vw-grid-2,
   .vw-grid-3 {
     grid-template-columns: 1fr;
-  }
-
-  #chat-stream,
-  .vw-room-stream {
-    padding: 12px 10px 18px;
-  }
-
-  .vw-arena-layout {
-    flex-direction: column;
-    overflow-y: auto;
-  }
-
-  .vw-arena-sidebar,
-  .vw-arena-config-pane {
-    width: 100%;
-    max-height: 42vh;
-  }
-
-  .vw-msg {
-    grid-template-columns: 32px minmax(0, 1fr);
-    gap: 9px;
-    padding: 11px 12px;
-  }
-
-  .vw-msg-avatar {
-    width: 32px;
-    height: 32px;
+    gap: 8px;
   }
 
   .vw-agent-drawer {
@@ -2789,6 +3089,12 @@ a:hover {
   .vw-agent-toggle-btn {
     padding: 4px 7px;
     font-size: 11px;
+  }
+}
+
+@media (max-width: 520px) {
+  .vw-msg-time {
+    display: none;
   }
 }
 

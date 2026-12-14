@@ -46,13 +46,14 @@ var pngMagic = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
 
 // Options configures a VoidWaifu HTTP + SSE server instance.
 type Options struct {
-	Config      *config.Config
-	Store       *compat.Store
-	Engine      *engine.Engine
-	Rooms       *multiagent.Orchestrator
-	Sync        *syncpkg.Manager
-	PocketAgent *pocketagent.Manager
-	DevWebDir   string
+	Config          *config.Config
+	Store           *compat.Store
+	Engine          *engine.Engine
+	Rooms           *multiagent.Orchestrator
+	Sync            *syncpkg.Manager
+	PocketAgent     *pocketagent.Manager
+	DevWebDir       string
+	OpenBrowserFunc func(targetURL, browserApp string) error
 }
 
 type staticAsset struct {
@@ -74,11 +75,12 @@ type Server struct {
 	rooms       *multiagent.Orchestrator
 	syncMgr     *syncpkg.Manager
 	paMgr       *pocketagent.Manager
-	eventBus    *agent.EventBus
-	agentCtrl   *agent.Controller
-	devWebDir   string
-	startTime   time.Time
-	handler     http.Handler
+	eventBus        *agent.EventBus
+	agentCtrl       *agent.Controller
+	devWebDir       string
+	openBrowserFunc func(targetURL, browserApp string) error
+	startTime       time.Time
+	handler         http.Handler
 	staticOnce  sync.Once
 	staticCache map[string]*staticAsset
 }
@@ -118,16 +120,20 @@ func New(opts Options) *Server {
 	eventBus := agent.NewEventBus()
 
 	s := &Server{
-		cfg:       cfg,
-		store:     opts.Store,
-		engine:    opts.Engine,
-		llmClient: llmClient,
-		rooms:     rooms,
-		syncMgr:   syncMgr,
-		paMgr:     paMgr,
-		eventBus:  eventBus,
-		devWebDir: strings.TrimSpace(opts.DevWebDir),
-		startTime: time.Now(),
+		cfg:             cfg,
+		store:           opts.Store,
+		engine:          opts.Engine,
+		llmClient:       llmClient,
+		rooms:           rooms,
+		syncMgr:         syncMgr,
+		paMgr:           paMgr,
+		eventBus:        eventBus,
+		devWebDir:       strings.TrimSpace(opts.DevWebDir),
+		openBrowserFunc: opts.OpenBrowserFunc,
+		startTime:       time.Now(),
+	}
+	if s.openBrowserFunc == nil {
+		s.openBrowserFunc = OpenBrowserURL
 	}
 	handlerGetter := func() http.Handler {
 		return s.handler
@@ -203,7 +209,11 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if displayHost == "0.0.0.0" || displayHost == "::" {
 		displayHost = "127.0.0.1"
 	}
-	listenURL := fmt.Sprintf("http://%s", net.JoinHostPort(displayHost, strconv.Itoa(s.cfg.Port)))
+	actualPort := strconv.Itoa(s.cfg.Port)
+	if _, p, err := net.SplitHostPort(ln.Addr().String()); err == nil && p != "" {
+		actualPort = p
+	}
+	listenURL := fmt.Sprintf("http://%s", net.JoinHostPort(displayHost, actualPort))
 	startupDur := time.Since(s.startTime).Round(time.Microsecond)
 
 	ver := config.GetVersion()
@@ -227,6 +237,21 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		}
 		errCh <- nil
 	}()
+
+	if launchOK, _ := ShouldAutoLaunchBrowser(s.cfg); launchOK {
+		launchURL := ResolveBrowserLaunchURL(s.cfg, ln.Addr().String())
+		browserName := strings.TrimSpace(s.cfg.BrowserLaunchBrowser)
+		if browserName == "" {
+			browserName = "default"
+		}
+		fmt.Printf("  Launching in browser (%s): %s\n\n", browserName, launchURL)
+		opener := s.openBrowserFunc
+		go func() {
+			if err := opener(launchURL, browserName); err != nil {
+				fmt.Fprintf(os.Stderr, "  Failed to launch browser automatically (%v). Open %s manually.\n", err, launchURL)
+			}
+		}()
+	}
 
 	select {
 	case serveErr := <-errCh:

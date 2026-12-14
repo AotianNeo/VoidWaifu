@@ -202,11 +202,18 @@ export function createRoomsView() {
   let modeOverride = '';  // '' = use room default
 
   const root = el('div', { className: 'vw-chat-layout vw-arena-layout' });
+  const backdrop = el('div', {
+    className: 'vw-sidebar-backdrop',
+    onClick: () => {
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+    },
+  });
 
   // ============================================================
   // Left Sidebar: Rooms List
   // ============================================================
-  const sidebar = el('aside', { className: 'vw-pane-left vw-arena-sidebar', 'aria-label': t('Multi-agent rooms') });
+  const sidebar = el('aside', { className: 'vw-pane-left vw-sidebar vw-arena-sidebar', 'aria-label': t('Multi-agent rooms') });
   const roomListEl = el('div', { className: 'vw-scroll-list' });
 
   const newRoomBtn = el('button', {
@@ -302,6 +309,22 @@ export function createRoomsView() {
     onClick: () => stopRoomRun(),
   });
 
+  let headerMetaOpen = false;
+  const headerMetaToggleBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-xs vw-header-meta-toggle',
+    textContent: '⚙',
+    title: t('Configure Room'),
+    'aria-label': t('Configure Room'),
+    'aria-expanded': 'false',
+    onClick: () => {
+      headerMetaOpen = !headerMetaOpen;
+      stageHeader.classList.toggle('is-meta-open', headerMetaOpen);
+      headerMetaToggleBtn.classList.toggle('is-active', headerMetaOpen);
+      headerMetaToggleBtn.setAttribute('aria-expanded', headerMetaOpen ? 'true' : 'false');
+    },
+  });
+
   const stageHeader = el(
     'div',
     { className: 'vw-chat-header' },
@@ -311,6 +334,7 @@ export function createRoomsView() {
       el('div', { className: 'vw-chat-header-char' }, headerTitle, headerMsgPill, headerStatusPill),
       headerSubtitle,
     ),
+    el('div', { className: 'vw-chat-header-quick' }, headerStopBtn, headerMetaToggleBtn),
     el(
       'div',
       { className: 'vw-chat-header-meta' },
@@ -318,7 +342,6 @@ export function createRoomsView() {
       el('label', { className: 'vw-arena-rounds-wrap' }, el('span', { className: 'vw-field-hint', textContent: t('Rounds') }), roundsInput),
       configToggleBtn,
       clearBtn,
-      headerStopBtn,
     ),
   );
 
@@ -358,6 +381,15 @@ export function createRoomsView() {
     onClick: () => handleRunRoom({ prompt: '' }),
   });
 
+  const mobileNextRoundBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-xs vw-btn-accent vw-composer-mobile-action',
+    textContent: '▶',
+    title: t('Next Round'),
+    'aria-label': t('Next Round'),
+    onClick: () => handleRunRoom({ prompt: '' }),
+  });
+
   const enterCheckbox = el('input', { type: 'checkbox', checked: store.enterToSend });
   enterCheckbox.addEventListener('change', () => {
     store.enterToSend = enterCheckbox.checked;
@@ -370,7 +402,7 @@ export function createRoomsView() {
       'div',
       { className: 'vw-composer-inner' },
       mentionBar,
-      el('div', { className: 'vw-composer-box' }, composerInput, sendBtn),
+      el('div', { className: 'vw-composer-box' }, composerInput, mobileNextRoundBtn, sendBtn),
       el(
         'div',
         { className: 'vw-composer-bar' },
@@ -395,6 +427,7 @@ export function createRoomsView() {
   // ============================================================
   const configPane = el('aside', { className: 'vw-pane-right vw-arena-config-pane', hidden: true });
 
+  root.appendChild(backdrop);
   root.appendChild(sidebar);
   root.appendChild(stage);
   root.appendChild(configPane);
@@ -403,8 +436,11 @@ export function createRoomsView() {
   // Composer Helpers
   // ============================================================
   function autoSizeComposer() {
+    const compact = window.innerWidth <= 860;
+    const minH = compact ? 32 : 40;
+    const maxH = compact ? 100 : 180;
     composerInput.style.height = 'auto';
-    const nextH = Math.min(180, Math.max(40, composerInput.scrollHeight));
+    const nextH = Math.min(maxH, Math.max(minH, composerInput.scrollHeight));
     composerInput.style.height = `${nextH}px`;
   }
 
@@ -477,6 +513,10 @@ export function createRoomsView() {
     stopRoomRun();
     isNewRoom = false;
     store.activeRoomId = id;
+    if (store.mobileDrawerOpen) {
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+    }
 
     const preview = rooms.find((r) => r.id === id) || null;
     if (preview) {
@@ -515,6 +555,10 @@ export function createRoomsView() {
     draftRoom = createBlankRoom();
     roomMessages = [];
     configOpen = true;
+    if (store.mobileDrawerOpen) {
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+    }
     renderRoomList();
     renderStageHeader();
     renderRosterAndMentionBars();
@@ -1669,6 +1713,10 @@ export function createRoomsView() {
   // Lifecycle & Subscriptions
   // ============================================================
   const unsubs = [
+    onState('drawer', () => {
+      sidebar.classList.toggle('is-open', store.mobileDrawerOpen);
+      backdrop.classList.toggle('is-open', store.mobileDrawerOpen);
+    }),
     onState('characters', () => {
       if (configOpen) renderConfigPane();
     }),

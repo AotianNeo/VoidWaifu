@@ -329,6 +329,22 @@ export function createChatView() {
     onClick: () => stopGeneration(),
   });
 
+  let headerMetaOpen = false;
+  const headerMetaToggleBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-xs vw-header-meta-toggle',
+    textContent: '⚙',
+    title: t('Inspect Prompt'),
+    'aria-label': t('Local command execution permission'),
+    'aria-expanded': 'false',
+    onClick: () => {
+      headerMetaOpen = !headerMetaOpen;
+      chatStageHeader.classList.toggle('is-meta-open', headerMetaOpen);
+      headerMetaToggleBtn.classList.toggle('is-active', headerMetaOpen);
+      headerMetaToggleBtn.setAttribute('aria-expanded', headerMetaOpen ? 'true' : 'false');
+    },
+  });
+
   const chatStageHeader = el(
     'div',
     { className: 'vw-chat-header' },
@@ -343,7 +359,8 @@ export function createChatView() {
         headerFile,
       ),
     ),
-    el('div', { className: 'vw-chat-header-meta' }, sandboxSelect, workDirPill, presetPill, worldPill, inspectBtn, headerStopBtn),
+    el('div', { className: 'vw-chat-header-quick' }, headerStopBtn, headerMetaToggleBtn),
+    el('div', { className: 'vw-chat-header-meta' }, sandboxSelect, workDirPill, presetPill, worldPill, inspectBtn),
   );
 
   const hydrateBanner = el('div', { className: 'vw-hydrate-banner' });
@@ -370,6 +387,15 @@ export function createChatView() {
     onClick: () => handleRegenerateLast(),
   });
 
+  const mobileRegenBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-xs vw-composer-mobile-action',
+    textContent: '↻',
+    title: t('Regenerate'),
+    'aria-label': t('Regenerate'),
+    onClick: () => handleRegenerateLast(),
+  });
+
   const enterCheckbox = el('input', { type: 'checkbox', checked: store.enterToSend });
   enterCheckbox.addEventListener('change', () => {
     store.enterToSend = enterCheckbox.checked;
@@ -386,7 +412,7 @@ export function createChatView() {
     el(
       'div',
       { className: 'vw-composer-inner' },
-      el('div', { className: 'vw-composer-box' }, composerInput, sendBtn),
+      el('div', { className: 'vw-composer-box' }, composerInput, mobileRegenBtn, sendBtn),
       el(
         'div',
         { className: 'vw-composer-bar' },
@@ -414,8 +440,11 @@ export function createChatView() {
   // Composer Sizing & Send Wire-up
   // ============================================================
   function autoSizeComposer() {
+    const compact = window.innerWidth <= 860;
+    const minH = compact ? 32 : 40;
+    const maxH = compact ? 110 : 200;
     composerInput.style.height = 'auto';
-    const nextH = Math.min(200, Math.max(40, composerInput.scrollHeight));
+    const nextH = Math.min(maxH, Math.max(minH, composerInput.scrollHeight));
     composerInput.style.height = `${nextH}px`;
   }
 

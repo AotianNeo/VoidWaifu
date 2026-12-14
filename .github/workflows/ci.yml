@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-test-and-build:
+    name: Go Test (-race) & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run full Go test suite with race detector
+        run: go test -race -count=1 ./internal/... ./cmd/...
+
+      - name: Build zero-CGO static binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o voidwaifu ./cmd/voidwaifu
+
+      - name: Smoke test binary version & engines command
+        run: |
+          ./voidwaifu version
+          ./voidwaifu engines
+
+  web-bundle-and-audit:
+    name: Web UI Bundle & Security / i18n Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install esbuild & rebuild web UI
+        run: |
+          npm install
+          npm run build:web
+
+      - name: Verify zero DOM injection / browser storage & 100% locale coverage
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const files = [];
+          (function walk(d) {
+            for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+              const p = path.join(d, e.name);
+              if (e.isDirectory()) walk(p);
+              else if (p.endsWith(".js")) files.push(p);
+            }
+          })("web/src");
+          const banned = [/\binnerHTML\b/, /\bouterHTML\b/, /\binsertAdjacentHTML\b/, /\bdocument\.write\b/, /\blocalStorage\b/, /\bsessionStorage\b/, /\beval\s*\(/];
+          for (const f of files) {
+            const s = fs.readFileSync(f, "utf8");
+            for (const re of banned) if (re.test(s)) throw new Error("Banned sink in " + f + ": " + re);
+          }
+          const keyRe = /\bt\(\s*([`"\x27])((?:\\.|(?!\1).)*)\1/g;
+          const keys = new Set();
+          for (const f of files) {
+            for (const m of fs.readFileSync(f, "utf8").matchAll(keyRe)) {
+              keys.add(m[2].replace(/\\n/g, "\n").replace(/\\"/g, "\"").replace(/\\\x27/g, "\x27"));
+            }
+          }
+          for (const lf of fs.readdirSync("web/assets/locales")) {
+            if (!lf.endsWith(".json") || lf === "en.json" || lf === "lang.json") continue;
+            const dict = JSON.parse(fs.readFileSync(path.join("web/assets/locales", lf), "utf8"));
+            const miss = [...keys].filter(k => !(k in dict));
+            if (miss.length) throw new Error(lf + " missing keys: " + miss.join(", "));
+          }
+          console.log("Security & 17-locale coverage check passed:", keys.size, "keys.");
+          '
+
+  pocketagent-tests:
+    name: Vendored PocketAgent Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vendored/pocketagent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install, build & run PocketAgent Vitest suite
+        run: |
+          npm ci
+          npm run build
+          npx vitest run

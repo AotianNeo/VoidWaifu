@@ -1,0 +1,145 @@
+{
+  "chat_completion_source": "openai",
+  "openai_model": "gpt-5.4",
+  "claude_model": "claude-sonnet-4-6",
+  "google_model": "default",
+  "openrouter_model": "gpt-5.4",
+  "custom_model": "",
+  "custom_url": "",
+  "reverse_proxy": "",
+  "proxy_password": "",
+  "temperature": 0.85,
+  "frequency_penalty": 0.1,
+  "presence_penalty": 0.1,
+  "top_p": 0.95,
+  "top_k": 0,
+  "top_a": 0,
+  "min_p": 0.05,
+  "repetition_penalty": 1.0,
+  "openai_max_context": 32768,
+  "openai_max_tokens": 2048,
+  "names_behavior": 0,
+  "send_if_empty": "",
+  "impersonation_prompt": "[Write your next reply from the point of view of {{user}}, maintaining consistent tone and avoiding controlling {{char}}.]",
+  "new_chat_prompt": "[Start a new conversation]",
+  "new_group_chat_prompt": "[Start a new multi-agent group conversation. Active participants: {{group}}]",
+  "new_example_chat_prompt": "[Example Dialogue]",
+  "continue_nudge_prompt": "[Continue seamlessly from the last message without repeating prior text.]",
+  "group_nudge_prompt": "[Reply strictly in-character as {{char}}.]",
+  "bias_preset_selected": "Default (none)",
+  "max_context_unlocked": true,
+  "wi_format": "[World Lore]\n{0}",
+  "scenario_format": "[Scenario]\n{{scenario}}",
+  "personality_format": "[Personality]\n{{personality}}",
+  "stream_openai": true,
+  "prompts": [
+    {
+      "identifier": "main",
+      "name": "Main System Prompt (VoidWaifu Test)",
+      "system_prompt": true,
+      "role": "system",
+      "content": "You are roleplaying and collaborating as {{char}} in an interactive session with {{user}}. Stay faithfully grounded in the character sheet, active World Info lore, and recent conversation history. Write vivid, responsive, logically consistent replies without speaking or acting for {{user}}."
+    },
+    {
+      "identifier": "worldInfoBefore",
+      "name": "World Info (before)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "personaDescription",
+      "name": "User Persona",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charDescription",
+      "name": "Char Description",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charPersonality",
+      "name": "Char Personality",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "scenario",
+      "name": "Scenario",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "enhanceDefinitions",
+      "name": "Style & Fidelity Guidance",
+      "system_prompt": true,
+      "marker": false,
+      "role": "system",
+      "content": "Keep character definitions and World Info facts strictly consistent. Preserve continuity across long multi-turn conversations and multi-agent rooms. Match the user's language naturally."
+    },
+    {
+      "identifier": "worldInfoAfter",
+      "name": "World Info (after)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "dialogueExamples",
+      "name": "Chat Examples",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "chatHistory",
+      "name": "Chat History",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "nsfw",
+      "name": "Auxiliary Prompt",
+      "system_prompt": true,
+      "role": "system",
+      "content": ""
+    },
+    {
+      "identifier": "voidwaifu_test_rules",
+      "name": "VoidWaifu CLI Engine Pacing",
+      "system_prompt": false,
+      "marker": false,
+      "role": "system",
+      "injection_position": 1,
+      "injection_depth": 1,
+      "injection_order": 100,
+      "content": "[Response Guidelines: Output only {{char}}'s direct reply in natural prose or dialogue. Do not emit meta-commentary or tool narration unless explicitly asked.]"
+    },
+    {
+      "identifier": "jailbreak",
+      "name": "Post-History Instructions",
+      "system_prompt": true,
+      "role": "system",
+      "content": "Respond immediately as {{char}} to {{user}}'s latest message."
+    }
+  ],
+  "prompt_order": [
+    {
+      "character_id": 100001,
+      "order": [
+        { "identifier": "main", "enabled": true },
+        { "identifier": "worldInfoBefore", "enabled": true },
+        { "identifier": "personaDescription", "enabled": true },
+        { "identifier": "charDescription", "enabled": true },
+        { "identifier": "charPersonality", "enabled": true },
+        { "identifier": "scenario", "enabled": true },
+        { "identifier": "enhanceDefinitions", "enabled": true },
+        { "identifier": "worldInfoAfter", "enabled": true },
+        { "identifier": "dialogueExamples", "enabled": true },
+        { "identifier": "chatHistory", "enabled": true },
+        { "identifier": "nsfw", "enabled": false },
+        { "identifier": "voidwaifu_test_rules", "enabled": true },
+        { "identifier": "jailbreak", "enabled": true }
+      ]
+    }
+  ]
+}

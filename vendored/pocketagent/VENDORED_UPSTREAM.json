@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/happy-shine/pocketagent",
+  "commit": "b9c4b8e",
+  "vendoredAt": "2026-12-14",
+  "integration": "VoidWaifu native 5th engine + in-place upgrade drop-in replacement",
+  "compatibility": "100% backward-compatible with ~/.pocketagent, config.yaml, claude/codex/agy/grok engines, Telegram/Discord channels, Dashboard, Memory, Scheduler, and Jobs"
+}

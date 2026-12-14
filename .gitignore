@@ -1,0 +1,36 @@
+# Compiled Go binaries & build cache
+/voidwaifu
+/voidwaifu.exe
+/voidwaifu.tmp
+*.exe
+*.out
+.voidwaifu-build.sha256
+
+# Local user data, secrets & runtime state (NEVER commit!)
+/data/
+/backups/
+/config.yaml
+secrets.json
+.voidwaifu-sync*.json
+.voidwaifu-migration.json
+.env
+.env.*
+*.pem
+*.key
+
+# Node dependencies (used only for optional frontend rebuilds, E2E, or vendored PocketAgent)
+node_modules/
+vendored/pocketagent/node_modules/
+vendored/pocketagent/dist/
+tests/node_modules/
+tests/test-results/
+package-lock.json
+tests/package-lock.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+.idea/
+.vscode/

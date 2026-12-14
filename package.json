@@ -1,0 +1,13 @@
+{
+  "name": "voidwaifu",
+  "version": "2.0.0",
+  "description": "High-performance pure-Go SillyTavern-compatible roleplay, coding & multi-agent CLI engine with encrypted Google Cloud sync and vendored PocketAgent.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

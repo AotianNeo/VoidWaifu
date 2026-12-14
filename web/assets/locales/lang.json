@@ -1,0 +1,19 @@
+[
+  { "lang": "en", "display": "English" },
+  { "lang": "zh-cn", "display": "简体中文 (Chinese Simplified)" },
+  { "lang": "zh-tw", "display": "繁體中文 (Chinese Traditional)" },
+  { "lang": "ja-jp", "display": "日本語 (Japanese)" },
+  { "lang": "ko-kr", "display": "한국어 (Korean)" },
+  { "lang": "de-de", "display": "Deutsch (German)" },
+  { "lang": "fr-fr", "display": "Français (French)" },
+  { "lang": "es-es", "display": "Español (Spanish)" },
+  { "lang": "ru-ru", "display": "Русский (Russian)" },
+  { "lang": "pt-pt", "display": "Português (Portuguese)" },
+  { "lang": "it-it", "display": "Italiano (Italian)" },
+  { "lang": "nl-nl", "display": "Nederlands (Dutch)" },
+  { "lang": "uk-ua", "display": "Українська (Ukrainian)" },
+  { "lang": "vi-vn", "display": "Tiếng Việt (Vietnamese)" },
+  { "lang": "th-th", "display": "ไทย (Thai)" },
+  { "lang": "ar-sa", "display": "العربية (Arabic)" },
+  { "lang": "is-is", "display": "Íslenska (Icelandic)" }
+]

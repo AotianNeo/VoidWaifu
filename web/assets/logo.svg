@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <radialGradient id="voidBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#1B122E"/>
+      <stop offset="55%" stop-color="#0C0B12"/>
+      <stop offset="100%" stop-color="#060609"/>
+    </radialGradient>
+    <linearGradient id="prismAccent" x1="88" y1="88" x2="424" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF2A6D"/>
+      <stop offset="48%" stop-color="#D946EF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="chromeRing" x1="112" y1="104" x2="400" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#D4D4E0"/>
+      <stop offset="100%" stop-color="#71718A"/>
+    </linearGradient>
+    <linearGradient id="bladeLight" x1="156" y1="140" x2="356" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="60%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <filter id="neonGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <mask id="ringRiftMask">
+      <rect width="512" height="512" fill="white"/>
+      <!-- Diagonal void fracture slicing the ring -->
+      <polygon points="82,402 402,82 430,110 110,430" fill="black"/>
+    </mask>
+  </defs>
+
+  <!-- Obsidian Squircle Monolith -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#voidBg)"/>
+  <rect x="18" y="18" width="476" height="476" rx="110" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+
+  <!-- Subtle Swiss Technical Hairline Crosshair & Inner Frame -->
+  <circle cx="256" cy="256" r="186" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2" stroke-dasharray="6 10"/>
+  <path d="M58 94 V58 H94 M454 94 V58 H418 M58 418 V454 H94 M454 418 V454 H418" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="square"/>
+
+  <!-- Fractured Void Ring (Ø) -->
+  <circle cx="256" cy="256" r="146" stroke="url(#chromeRing)" stroke-width="26" mask="url(#ringRiftMask)"/>
+
+  <!-- Inner Abyssal Void Core -->
+  <circle cx="256" cy="256" r="102" fill="#07060B" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+
+  <!-- Avant-Garde Prism Slash (Ø diagonal energy vector) -->
+  <path d="M108 404 L404 108" stroke="url(#prismAccent)" stroke-width="14" stroke-linecap="square" filter="url(#neonGlow)"/>
+  <path d="M108 404 L404 108" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="3.5" stroke-linecap="square"/>
+
+  <!-- Geometric V / W Sculptural Monogram Intersecting the Void -->
+  <polygon points="154,174 190,174 234,306 256,244 278,306 322,174 358,174 294,358 264,358 256,332 248,358 218,358" fill="url(#bladeLight)"/>
+  <!-- Precision Prism Apex Accent -->
+  <polygon points="256,158 272,188 256,218 240,188" fill="url(#prismAccent)"/>
+  <polygon points="256,170 264,188 256,206 248,188" fill="#FFFFFF"/>
+</svg>

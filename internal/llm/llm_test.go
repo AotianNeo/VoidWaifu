@@ -299,3 +299,58 @@ printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Hello 
 		t.Fatalf("unexpected agy stdin envelope: %+v", envMsg)
 	}
 }
+
+func TestGrokHeadlessStreamJSONAndErrorParsing(t *testing.T) {
+	argLog := filepath.Join(t.TempDir(), "grok-args.txt")
+	fakeGrokOK := writeFakeCLIScript(t, "grok", `
+printf '%s\n' "$@" > "`+argLog+`"
+cat >/dev/null
+printf '%s\n' '{"type":"delta","delta":{"reasoning":"Inspecting...","content":"Hello "}}'
+printf '%s\n' '{"type":"delta","delta":{"content":"from Grok!"}}'
+printf '%s\n' '{"type":"result","model":"grok-4","usage":{"prompt_tokens":15,"completion_tokens":5,"total_tokens":20}}'
+`)
+
+	client := NewClient("")
+	client.BinaryResolver = func(engine string) (string, error) {
+		if engine != "grok" {
+			t.Fatalf("expected engine grok, got %q", engine)
+		}
+		return fakeGrokOK, nil
+	}
+
+	res, err := client.Generate(context.Background(), GenerateRequest{
+		Provider:        "grok-cli",
+		Sandbox:         "danger-full-access",
+		ReasoningEffort: "medium",
+		Stream:          true,
+		Messages:        []Message{{Role: "user", Content: "Hi Grok"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Generate via grok failed: %v", err)
+	}
+	if res.RoutedVia != "grok" || res.Content != "Hello from Grok!" || res.Reasoning != "Inspecting..." {
+		t.Fatalf("unexpected grok result: %+v", res)
+	}
+	argsBytes, _ := os.ReadFile(argLog)
+	argsStr := string(argsBytes)
+	for _, flag := range []string{"-p", "--output-format", "streaming-json", "--no-memory", "--always-approve", "--reasoning-effort", "medium"} {
+		if !strings.Contains(argsStr, flag) {
+			t.Fatalf("missing flag %q in grok args:\n%s", flag, argsStr)
+		}
+	}
+
+	// Verify string error messages like {"type":"error","message":"Not signed in..."} surface cleanly.
+	fakeGrokErr := writeFakeCLIScript(t, "grok", `
+cat >/dev/null
+printf '%s\n' '{"type":"error","message":"Not signed in. Run grok login."}'
+exit 1
+`)
+	client.BinaryResolver = func(engine string) (string, error) { return fakeGrokErr, nil }
+	_, err = client.Generate(context.Background(), GenerateRequest{
+		Provider: "grok-cli",
+		Messages: []Message{{Role: "user", Content: "Hi Grok"}},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "Not signed in") {
+		t.Fatalf("expected clean grok auth error, got: %v", err)
+	}
+}

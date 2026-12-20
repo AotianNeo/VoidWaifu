@@ -20,6 +20,7 @@ import {
   getUserPersona,
   getGlobalActiveWorlds,
   getActivePresetName,
+  resolveActiveConnection,
 } from '../state.js';
 import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../markdown.js';
 import { buildToolEventsBlock, buildActionCardsBlock, upsertActionRecord } from '../tool_cards.js';
@@ -66,32 +67,7 @@ function formatTimestamp(raw) {
  * Resolves the active provider/model/baseUrl from settings.json.
  */
 function resolveConnectionConfig() {
-  const s = store.settings || {};
-  const oai = s.oai_settings || {};
-  const provider = oai.chat_completion_source || s.provider || 'openai';
-  let model = s.model || '';
-  if (!model) {
-    if (provider === 'anthropic' || provider === 'claude' || provider === 'claude-cli') {
-      model = oai.claude_model || 'claude-sonnet-4-6';
-    } else if (provider === 'grok' || provider === 'grok-cli' || provider === 'xai') {
-      model = oai.grok_model || 'grok-4';
-    } else if (provider === 'agy' || provider === 'agy-cli' || provider === 'google' || provider === 'makersuite') {
-      model = oai.google_model || 'default';
-    } else if (provider === 'openrouter') {
-      model = oai.openrouter_model || '';
-    } else if (provider === 'deepseek') {
-      model = oai.deepseek_model || 'deepseek-chat';
-    } else if (provider === 'custom' || provider === 'ollama') {
-      model = oai.custom_model || '';
-    } else {
-      model = oai.openai_model || 'gpt-5.4';
-    }
-  }
-  const baseUrl = oai.custom_url || oai.reverse_proxy || s.base_url || '';
-  const sandbox = s.sandbox || oai.codex_sandbox || 'danger-full-access';
-  const workDir = s.work_dir || oai.work_dir || '';
-  const reasoningEffort = s.reasoning_effort || oai.reasoning_effort || '';
-  return { provider, model, baseUrl, sandbox, workDir, reasoningEffort };
+  return resolveActiveConnection(store.settings);
 }
 
 function formatDirLabel(dirPath) {

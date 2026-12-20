@@ -127,56 +127,74 @@ func (e *Engine) ResolveWorlds(char *compat.CharacterCard, extraWorldNames []str
 }
 
 // ResolveConnection determines provider, baseURL, model, and apiKey from explicit options,
-// active preset, settings.json, secrets.json, and environment variables.
+// active settings.json, active preset, secrets.json, and environment variables.
+// User settings take priority over SillyTavern preset defaults, and direct CLI login profiles
+// (codex, claude-cli, agy-cli, grok-cli) are strictly isolated from stale custom_model,
+// custom_url, and reverse_proxy fields imported from other providers or presets.
 func (e *Engine) ResolveConnection(opts ExecOptions, preset *compat.OpenAIPreset) (provider, baseURL, model, apiKey string) {
 	var settings map[string]any
 	if e != nil && e.Store != nil && e.Store.Presets != nil {
 		settings, _ = e.Store.Presets.GetSettings()
 	}
 
-	// 1. Provider
+	// 1. Provider: explicit opts -> user settings -> env -> preset fallback
 	rawProvider := strings.TrimSpace(opts.Provider)
-	if rawProvider == "" && preset != nil {
-		rawProvider = strings.TrimSpace(preset.ChatCompletionSource)
-	}
 	if rawProvider == "" && settings != nil {
 		rawProvider = nestedString(settings, "oai_settings", "chat_completion_source")
+		if rawProvider == "" {
+			rawProvider = nestedString(settings, "provider")
+		}
 	}
 	if rawProvider == "" {
 		rawProvider = firstNonEmptyEnv("VOIDWAIFU_PROVIDER")
 	}
-	provider = llm.NormalizeProvider(rawProvider)
-
-	// 2. Model
-	model = strings.TrimSpace(opts.Model)
-	if model == "" && preset != nil {
-		model = presetModelForProvider(preset, provider)
+	if rawProvider == "" && preset != nil {
+		rawProvider = strings.TrimSpace(preset.ChatCompletionSource)
 	}
+	provider = llm.NormalizeProvider(rawProvider)
+	directCLI := isDirectCLIProfile(provider)
+
+	// 2. Model: explicit opts -> provider-scoped user settings -> env -> preset (non-direct only) -> default
+	model = strings.TrimSpace(opts.Model)
 	if model == "" && settings != nil {
 		model = settingsModelForProvider(settings, provider)
 	}
 	if model == "" {
 		model = firstNonEmptyEnv("VOIDWAIFU_MODEL")
 	}
+	if model == "" && !directCLI && preset != nil {
+		model = presetModelForProvider(preset, provider)
+	}
 	if model == "" {
 		model = defaultModelForProvider(provider)
 	}
 
-	// 3. Base URL
+	// 3. Base URL: strictly isolated for direct CLI profiles so stale SillyTavern custom_url / reverse_proxy
+	// never hijack local CLI authentication or ~/.codex/config.toml routing.
 	baseURL = strings.TrimSpace(opts.BaseURL)
-	if baseURL == "" && preset != nil {
+	if baseURL == "" && settings != nil {
+		settingsProvider := settingsActiveProvider(settings)
+		if directCLI {
+			if settingsProvider == provider {
+				baseURL = nestedString(settings, "base_url")
+			}
+		} else {
+			if settingsProvider == provider {
+				baseURL = nestedString(settings, "base_url")
+			}
+			if baseURL == "" && (provider == "custom" || provider == "ollama") {
+				baseURL = nestedString(settings, "oai_settings", "custom_url")
+			}
+			if baseURL == "" && provider != "custom" && provider != "ollama" {
+				baseURL = nestedString(settings, "oai_settings", "reverse_proxy")
+			}
+		}
+	}
+	if baseURL == "" && !directCLI && preset != nil {
 		if (provider == "custom" || provider == "ollama" || provider == "deepseek") && strings.TrimSpace(preset.CustomURL) != "" {
 			baseURL = strings.TrimSpace(preset.CustomURL)
 		} else if rp := nestedString(preset.Raw, "reverse_proxy"); rp != "" {
 			baseURL = rp
-		}
-	}
-	if baseURL == "" && settings != nil {
-		if provider == "custom" || provider == "ollama" {
-			baseURL = nestedString(settings, "oai_settings", "custom_url")
-		}
-		if baseURL == "" {
-			baseURL = nestedString(settings, "oai_settings", "reverse_proxy")
 		}
 	}
 	if baseURL == "" {
@@ -871,6 +889,29 @@ func isPlaceholderModel(model string) bool {
 	}
 }
 
+func isDirectCLIProfile(provider string) bool {
+	switch llm.NormalizeProvider(provider) {
+	case "codex", "claude-cli", "agy-cli", "grok-cli":
+		return true
+	default:
+		return false
+	}
+}
+
+func settingsActiveProvider(settings map[string]any) string {
+	if settings == nil {
+		return ""
+	}
+	raw := nestedString(settings, "oai_settings", "chat_completion_source")
+	if raw == "" {
+		raw = nestedString(settings, "provider")
+	}
+	if raw == "" {
+		return ""
+	}
+	return llm.NormalizeProvider(raw)
+}
+
 func presetModelForProvider(p *compat.OpenAIPreset, provider string) string {
 	if p == nil {
 		return ""
@@ -894,26 +935,78 @@ func presetModelForProvider(p *compat.OpenAIPreset, provider string) string {
 		}
 		return ""
 	default:
-		return strings.TrimSpace(p.CustomModel)
+		return ""
 	}
 }
 
 func settingsModelForProvider(settings map[string]any, provider string) string {
+	if settings == nil {
+		return ""
+	}
+	topLevelIfSameProvider := func() string {
+		if settingsActiveProvider(settings) == provider {
+			return nestedString(settings, "model")
+		}
+		return ""
+	}
+
 	switch provider {
+	case "codex":
+		if m := nestedString(settings, "oai_settings", "codex_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
+	case "claude-cli":
+		if m := nestedString(settings, "oai_settings", "claude_cli_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
+	case "agy-cli":
+		if m := nestedString(settings, "oai_settings", "agy_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
+	case "grok-cli":
+		if m := nestedString(settings, "oai_settings", "grok_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
 	case "openai":
-		return nestedString(settings, "oai_settings", "openai_model")
+		if m := nestedString(settings, "oai_settings", "openai_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
 	case "anthropic":
-		return nestedString(settings, "oai_settings", "claude_model")
+		if m := nestedString(settings, "oai_settings", "claude_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
 	case "google":
-		return nestedString(settings, "oai_settings", "google_model")
+		if m := nestedString(settings, "oai_settings", "google_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
 	case "openrouter":
 		m := nestedString(settings, "oai_settings", "openrouter_model")
 		if strings.EqualFold(m, "OR_Website") {
-			return ""
+			m = ""
 		}
-		return m
+		if m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
+	case "deepseek":
+		if m := nestedString(settings, "oai_settings", "deepseek_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
+	case "custom", "ollama":
+		if m := nestedString(settings, "oai_settings", "custom_model"); m != "" {
+			return m
+		}
+		return topLevelIfSameProvider()
 	default:
-		return nestedString(settings, "oai_settings", "custom_model")
+		return topLevelIfSameProvider()
 	}
 }
 
@@ -929,6 +1022,9 @@ func defaultModelForProvider(provider string) string {
 func envBaseURLForProvider(provider string) string {
 	if v := firstNonEmptyEnv("VOIDWAIFU_BASE_URL"); v != "" {
 		return v
+	}
+	if isDirectCLIProfile(provider) {
+		return ""
 	}
 	switch provider {
 	case "openai":

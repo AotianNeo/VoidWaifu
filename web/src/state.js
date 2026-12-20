@@ -402,3 +402,136 @@ export function getActivePresetName() {
     'Default'
   );
 }
+
+/**
+ * Canonicalizes a provider identifier to match Go backend llm.NormalizeProvider.
+ * @param {string} raw
+ */
+export function normalizeProviderId(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  switch (v) {
+    case '':
+    case 'openai':
+    case 'oai':
+    case 'openai-compatible':
+      return 'openai';
+    case 'codex':
+    case 'codex-cli':
+      return 'codex';
+    case 'anthropic':
+    case 'claude':
+    case 'anthropic-compatible':
+      return 'anthropic';
+    case 'claude-cli':
+    case 'claude-code':
+      return 'claude-cli';
+    case 'grok':
+    case 'grok-cli':
+    case 'xai':
+      return 'grok-cli';
+    case 'agy':
+    case 'agy-cli':
+      return 'agy-cli';
+    case 'google':
+    case 'gemini':
+    case 'makersuite':
+    case 'googleai':
+    case 'palm':
+      return 'google';
+    case 'openrouter':
+    case 'deepseek':
+    case 'ollama':
+    case 'custom':
+      return v;
+    default:
+      return 'custom';
+  }
+}
+
+/**
+ * Reports whether the provider uses a local CLI direct login/config profile
+ * (isolated from imported SillyTavern custom_model, custom_url, and reverse_proxy).
+ * @param {string} provider
+ */
+export function isDirectCliProvider(provider) {
+  const norm = normalizeProviderId(provider);
+  return norm === 'codex' || norm === 'claude-cli' || norm === 'agy-cli' || norm === 'grok-cli';
+}
+
+/**
+ * Returns the provider-scoped model stored in settings.json without leaking models across engines.
+ * Blank string lets the local CLI use its own native default (e.g. ~/.codex/config.toml).
+ * @param {Record<string, any>} settings
+ * @param {string} provider
+ */
+export function getStoredModelForProvider(settings, provider) {
+  const s = settings || {};
+  const oai = s.oai_settings || {};
+  const pid = normalizeProviderId(provider);
+  const topProvider = s.provider ? normalizeProviderId(s.provider) : '';
+  const sameTopModel = topProvider === pid ? String(s.model || '').trim() : '';
+
+  switch (pid) {
+    case 'codex':
+      return String(oai.codex_model || sameTopModel || '').trim();
+    case 'claude-cli':
+      return String(oai.claude_cli_model || sameTopModel || '').trim();
+    case 'agy-cli':
+      return String(oai.agy_model || sameTopModel || '').trim();
+    case 'grok-cli':
+      return String(oai.grok_model || sameTopModel || '').trim();
+    case 'anthropic':
+      return String(oai.claude_model || sameTopModel || 'claude-sonnet-4-6').trim();
+    case 'google':
+      return String(oai.google_model || sameTopModel || 'default').trim();
+    case 'openrouter': {
+      const m = String(oai.openrouter_model || sameTopModel || '').trim();
+      return m.toLowerCase() === 'or_website' ? '' : m;
+    }
+    case 'deepseek':
+      return String(oai.deepseek_model || sameTopModel || 'deepseek-chat').trim();
+    case 'custom':
+    case 'ollama':
+      return String(oai.custom_model || sameTopModel || '').trim();
+    case 'openai':
+    default:
+      return String(oai.openai_model || sameTopModel || '').trim();
+  }
+}
+
+/**
+ * Returns the provider-scoped Base URL without leaking dead custom_url or reverse_proxy into direct CLIs.
+ * @param {Record<string, any>} settings
+ * @param {string} provider
+ */
+export function getStoredBaseUrlForProvider(settings, provider) {
+  const s = settings || {};
+  const oai = s.oai_settings || {};
+  const pid = normalizeProviderId(provider);
+  const topProvider = s.provider ? normalizeProviderId(s.provider) : '';
+  const sameTopUrl = topProvider === pid ? String(s.base_url || '').trim() : '';
+
+  if (isDirectCliProvider(pid)) {
+    return sameTopUrl;
+  }
+  if (pid === 'custom' || pid === 'ollama') {
+    return String(sameTopUrl || oai.custom_url || '').trim();
+  }
+  return String(sameTopUrl || oai.reverse_proxy || '').trim();
+}
+
+/**
+ * Resolves the active connection profile consistently for both Chat and Presets/Engines views.
+ * @param {Record<string, any>} [settings]
+ */
+export function resolveActiveConnection(settings = store.settings) {
+  const s = settings || {};
+  const oai = s.oai_settings || {};
+  const provider = normalizeProviderId(oai.chat_completion_source || s.provider || 'codex');
+  const model = getStoredModelForProvider(s, provider);
+  const baseUrl = getStoredBaseUrlForProvider(s, provider);
+  const sandbox = s.sandbox || oai.codex_sandbox || 'danger-full-access';
+  const workDir = s.work_dir || oai.work_dir || '';
+  const reasoningEffort = s.reasoning_effort || oai.reasoning_effort || '';
+  return { provider, model, baseUrl, sandbox, workDir, reasoningEffort };
+}

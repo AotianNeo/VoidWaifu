@@ -19,6 +19,10 @@ import {
   getUserName,
   getUserPersona,
   getActivePresetName,
+  normalizeProviderId,
+  isDirectCliProvider,
+  getStoredModelForProvider,
+  getStoredBaseUrlForProvider,
 } from '../state.js';
 import { t } from '../i18n.js';
 
@@ -57,12 +61,12 @@ function getCliEngineRoutes() {
 
 function getProviders() {
   return [
+    { id: 'codex', label: t('Codex CLI Direct Login (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: '' },
     { id: 'openai', label: t('OpenAI / OpenAI-Compatible (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.4' },
-    { id: 'codex', label: t('Codex CLI Direct Login (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.3-codex' },
+    { id: 'claude-cli', label: t('Claude Code CLI Direct Login (via claude CLI)'), engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: '' },
     { id: 'anthropic', label: t('Anthropic / Claude-Compatible (via claude CLI)'), engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
-    { id: 'claude-cli', label: t('Claude Code CLI Direct Login (via claude CLI)'), engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
-    { id: 'grok-cli', label: t('Grok / xAI (via grok CLI)'), engine: 'grok', secretKey: 'api_key_xai', defaultUrl: 'https://api.x.ai/v1', defaultModel: 'grok-4' },
-    { id: 'agy-cli', label: t('Antigravity / Google (via agy CLI)'), engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
+    { id: 'grok-cli', label: t('Grok / xAI (via grok CLI)'), engine: 'grok', secretKey: 'api_key_xai', defaultUrl: 'https://api.x.ai/v1', defaultModel: '' },
+    { id: 'agy-cli', label: t('Antigravity / Google (via agy CLI)'), engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: '' },
     { id: 'google', label: t('Google / Gemini-Compatible (via agy CLI)'), engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
     { id: 'openrouter', label: t('OpenRouter (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openrouter', defaultUrl: 'https://openrouter.ai/api/v1', defaultModel: 'anthropic/claude-sonnet-4-6' },
     { id: 'deepseek', label: t('DeepSeek (via codex CLI)'), engine: 'codex', secretKey: 'api_key_deepseek', defaultUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
@@ -933,7 +937,7 @@ export function createPresetsView() {
   function renderConnectionAndSecretsPane() {
     const s = store.settings || {};
     const oai = s.oai_settings || {};
-    let currentProvider = oai.chat_completion_source || s.provider || 'openai';
+    let currentProvider = normalizeProviderId(oai.chat_completion_source || s.provider || 'codex');
     const providersList = getProviders();
     const providerMeta = providersList.find((p) => p.id === currentProvider) || providersList[0];
     const detected = store.engines?.detected || { codex: false, claude: false, grok: false, agy: false };
@@ -1025,26 +1029,15 @@ export function createPresetsView() {
     const baseUrlInput = el('input', {
       type: 'url',
       className: 'vw-input vw-mono',
-      value: String(oai.custom_url || oai.reverse_proxy || s.base_url || ''),
+      value: getStoredBaseUrlForProvider(s, currentProvider),
       placeholder: t('${url} (leave blank for CLI default)', { url: providerMeta.defaultUrl }),
     });
-
-    const getStoredModelForProvider = (pid) => {
-      if (pid === 'anthropic' || pid === 'claude-cli') return oai.claude_model || s.model || 'claude-sonnet-4-6';
-      if (pid === 'grok-cli') return oai.grok_model || s.model || 'grok-4';
-      if (pid === 'agy-cli' || pid === 'google') return oai.google_model || s.model || 'default';
-      if (pid === 'openrouter') return oai.openrouter_model || s.model || '';
-      if (pid === 'deepseek') return oai.deepseek_model || s.model || 'deepseek-chat';
-      if (pid === 'custom' || pid === 'ollama') return oai.custom_model || s.model || '';
-      if (pid === 'codex') return oai.codex_model || oai.openai_model || s.model || 'gpt-5.4';
-      return oai.openai_model || s.model || 'gpt-5.4';
-    };
 
     const modelInput = el('input', {
       type: 'text',
       className: 'vw-input vw-mono',
-      value: String(getStoredModelForProvider(currentProvider)),
-      placeholder: providerMeta.defaultModel || 'model-id',
+      value: getStoredModelForProvider(s, currentProvider),
+      placeholder: providerMeta.defaultModel || t('CLI Default'),
     });
 
     const sandboxSelect = el('select', { className: 'vw-select vw-mono' });
@@ -1099,12 +1092,13 @@ export function createPresetsView() {
     }
 
     providerSelect.addEventListener('change', () => {
-      currentProvider = providerSelect.value;
+      currentProvider = normalizeProviderId(providerSelect.value);
       const meta = providersList.find((p) => p.id === currentProvider) || providersList[0];
       updateActiveRouteBadge(currentProvider);
+      baseUrlInput.value = getStoredBaseUrlForProvider(store.settings, currentProvider);
       baseUrlInput.placeholder = t('${url} (leave blank for CLI default)', { url: meta.defaultUrl });
-      modelInput.value = getStoredModelForProvider(currentProvider);
-      modelInput.placeholder = meta.defaultModel || 'model-id';
+      modelInput.value = getStoredModelForProvider(store.settings, currentProvider);
+      modelInput.placeholder = meta.defaultModel || t('CLI Default');
       if (meta.secretKey) {
         secretKeySelect.value = meta.secretKey;
       }
@@ -1139,7 +1133,8 @@ export function createPresetsView() {
       className: 'vw-btn vw-btn-sm vw-btn-primary',
       textContent: t('Save Engine Config'),
       onClick: async () => {
-        const pid = providerSelect.value;
+        const pid = normalizeProviderId(providerSelect.value);
+        const directCli = isDirectCliProvider(pid);
         const chosenModel = modelInput.value.trim();
         const chosenUrl = baseUrlInput.value.trim();
         const chosenSandbox = sandboxSelect.value || 'danger-full-access';
@@ -1150,23 +1145,21 @@ export function createPresetsView() {
           ...(store.settings.oai_settings || {}),
           chat_completion_source: pid,
           custom_url: (pid === 'custom' || pid === 'ollama') ? chosenUrl : (store.settings.oai_settings?.custom_url || ''),
-          reverse_proxy: (pid !== 'custom' && pid !== 'ollama') ? chosenUrl : (store.settings.oai_settings?.reverse_proxy || ''),
+          reverse_proxy: (!directCli && pid !== 'custom' && pid !== 'ollama') ? chosenUrl : (store.settings.oai_settings?.reverse_proxy || ''),
           codex_sandbox: chosenSandbox,
           work_dir: chosenWorkDir,
           reasoning_effort: chosenEffort,
         };
-        if (pid === 'anthropic' || pid === 'claude-cli') nextOai.claude_model = chosenModel;
+        if (pid === 'codex') nextOai.codex_model = chosenModel;
+        else if (pid === 'claude-cli') nextOai.claude_cli_model = chosenModel;
+        else if (pid === 'agy-cli') nextOai.agy_model = chosenModel;
         else if (pid === 'grok-cli') nextOai.grok_model = chosenModel;
-        else if (pid === 'agy-cli' || pid === 'google') nextOai.google_model = chosenModel;
+        else if (pid === 'anthropic') nextOai.claude_model = chosenModel;
+        else if (pid === 'google') nextOai.google_model = chosenModel;
         else if (pid === 'openrouter') nextOai.openrouter_model = chosenModel;
         else if (pid === 'deepseek') nextOai.deepseek_model = chosenModel;
         else if (pid === 'custom' || pid === 'ollama') nextOai.custom_model = chosenModel;
-        else if (pid === 'codex') {
-          nextOai.codex_model = chosenModel;
-          nextOai.openai_model = chosenModel;
-        } else {
-          nextOai.openai_model = chosenModel;
-        }
+        else nextOai.openai_model = chosenModel;
 
         try {
           const updated = await api.patchSettings({

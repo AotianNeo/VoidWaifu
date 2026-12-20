@@ -176,7 +176,7 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 	case "claude":
 		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, promptText, onDelta)
 	case "grok":
-		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, promptText, onDelta)
+		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	case "agy":
 		return runAgyCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	default:
@@ -662,23 +662,20 @@ func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, se
 // ---------------------------------------------------------------------------
 
 type grokStreamEvent struct {
-	Type             string `json:"type"`
-	Content          string `json:"content"`
-	Text             string `json:"text"`
-	Reasoning        string `json:"reasoning"`
-	ReasoningContent string `json:"reasoning_content"`
-	Model            string `json:"model"`
-	Error            any    `json:"error"`
+	Type             string          `json:"type"`
+	Content          string          `json:"content"`
+	Text             string          `json:"text"`
+	Reasoning        string          `json:"reasoning"`
+	ReasoningContent string          `json:"reasoning_content"`
+	Model            string          `json:"model"`
+	Error            any             `json:"error"`
+	Message          json.RawMessage `json:"message"`
 	Delta            *struct {
 		Content          string `json:"content"`
 		Text             string `json:"text"`
 		Reasoning        string `json:"reasoning"`
 		ReasoningContent string `json:"reasoning_content"`
 	} `json:"delta"`
-	Message *struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	} `json:"message"`
 	Item *struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -686,12 +683,22 @@ type grokStreamEvent struct {
 	Usage *Usage `json:"usage"`
 }
 
-func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
-	args := []string{"--output-format", "streaming-json"}
+func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+	args := []string{
+		"-p",
+		"--output-format", "streaming-json",
+		"--no-memory",
+		"--include-partial-messages",
+	}
+	if sandbox != "read-only" {
+		args = append(args, "--always-approve")
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	args = append(args, "-")
+	if effort != "" {
+		args = append(args, "--reasoning-effort", effort)
+	}
 
 	var (
 		contentBuf   strings.Builder
@@ -728,8 +735,21 @@ func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secr
 		if ev.Usage != nil {
 			usage = *ev.Usage
 		}
-		if ev.Error != nil {
-			streamErr = errors.New(redactSecret(fmt.Sprintf("%v", ev.Error), secret))
+		if ev.Type == "error" || ev.Error != nil {
+			msg := ""
+			if ev.Error != nil {
+				msg = strings.TrimSpace(fmt.Sprintf("%v", ev.Error))
+			}
+			if msg == "" && len(ev.Message) > 0 {
+				var errStr string
+				if json.Unmarshal(ev.Message, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+					msg = strings.TrimSpace(errStr)
+				}
+			}
+			if msg == "" {
+				msg = "grok CLI returned error event"
+			}
+			streamErr = errors.New(redactSecret(msg, secret))
 			return
 		}
 
@@ -748,8 +768,14 @@ func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secr
 			if dContent == "" {
 				dContent = ev.Text
 			}
-			if dContent == "" && ev.Message != nil && (ev.Message.Role == "" || ev.Message.Role == "assistant") {
-				dContent = ev.Message.Content
+			if dContent == "" && len(ev.Message) > 0 {
+				var msgObj struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				}
+				if json.Unmarshal(ev.Message, &msgObj) == nil && (msgObj.Role == "" || msgObj.Role == "assistant") {
+					dContent = msgObj.Content
+				}
 			}
 			if dContent == "" && ev.Item != nil && ev.Item.Text != "" {
 				if ev.Item.Type == "reasoning" {
@@ -758,7 +784,9 @@ func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secr
 					dContent = ev.Item.Text
 				}
 			}
-			dReasoning = ev.ReasoningContent
+			if dReasoning == "" {
+				dReasoning = ev.ReasoningContent
+			}
 			if dReasoning == "" {
 				dReasoning = ev.Reasoning
 			}

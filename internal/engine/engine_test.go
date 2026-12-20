@@ -208,3 +208,95 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":120,"output_toke
 		t.Fatalf("RPC verification incomplete: ping=%v event=%v result=%v\noutput:\n%s", gotPing, gotExecEvent, gotExecResult, rpcOut.String())
 	}
 }
+
+func TestResolveConnectionIsolatesDirectCLIProfilesFromPresetAndSettingsPollution(t *testing.T) {
+	eng, store := setupTestEngine(t)
+
+	// Simulate SillyTavern-imported settings with dead local proxy URLs and stale provider-specific models.
+	if _, err := store.Presets.PatchSettings(map[string]any{
+		"provider": "codex",
+		"model":    "",
+		"base_url": "",
+		"oai_settings": map[string]any{
+			"chat_completion_source": "codex",
+			"custom_url":             "http://127.0.0.1:2048/v1",
+			"reverse_proxy":          "http://127.0.0.1:8317/v1",
+			"openai_model":           "gpt-4-turbo",
+			"claude_model":           "claude-opus-4-6",
+			"google_model":           "gemini-3.5-flash",
+			"custom_model":           "gemini-4-neon",
+		},
+	}); err != nil {
+		t.Fatalf("PatchSettings: %v", err)
+	}
+	if err := store.Secrets.Set("api_key_custom", "sk-stale-custom-secret", "custom"); err != nil {
+		t.Fatalf("Secrets.Set: %v", err)
+	}
+
+	// Simulate a community SillyTavern preset that hardcodes custom provider, model, and reverse proxy.
+	preset := &compat.OpenAIPreset{
+		Name:                 "Community-Complex-Preset",
+		ChatCompletionSource: "custom",
+		CustomModel:          "gemini-4-neon",
+		CustomURL:            "http://127.0.0.1:2048/v1",
+		OpenAIModel:          "gpt-4-turbo",
+		ClaudeModel:          "claude-opus-4-6",
+		GoogleModel:          "gemini-3.5-flash",
+		Raw: map[string]any{
+			"reverse_proxy": "http://127.0.0.1:9999/v1",
+		},
+	}
+
+	// 1. Active user setting ("codex") must win over preset.ChatCompletionSource ("custom")
+	// and must not inherit custom_model, reverse_proxy, custom_url, or api_key_custom.
+	prov, baseURL, model, apiKey := eng.ResolveConnection(ExecOptions{}, preset)
+	if prov != "codex" {
+		t.Fatalf("provider = %q, want codex (settings must take priority over preset)", prov)
+	}
+	if baseURL != "" {
+		t.Fatalf("baseURL = %q, want empty for direct codex CLI", baseURL)
+	}
+	if model != "" {
+		t.Fatalf("model = %q, want empty so codex uses its native config.toml default", model)
+	}
+	if apiKey != "" {
+		t.Fatalf("apiKey = %q, want empty for direct codex CLI", apiKey)
+	}
+
+	// 2. Switching explicitly to agy-cli / claude-cli / grok-cli must stay equally isolated.
+	for _, direct := range []string{"agy-cli", "claude-cli", "grok-cli"} {
+		p, u, m, k := eng.ResolveConnection(ExecOptions{Provider: direct}, preset)
+		if p != direct {
+			t.Errorf("provider(%s) = %q, want %q", direct, p, direct)
+		}
+		if u != "" {
+			t.Errorf("baseURL(%s) = %q, want empty", direct, u)
+		}
+		if m != "" {
+			t.Errorf("model(%s) = %q, want empty (must not leak %q)", direct, m, preset.CustomModel)
+		}
+		if k != "" {
+			t.Errorf("apiKey(%s) = %q, want empty", direct, k)
+		}
+	}
+
+	// 3. Explicit custom provider still honors settings custom_url, custom_model, and api_key_custom.
+	p, u, m, k := eng.ResolveConnection(ExecOptions{Provider: "custom"}, preset)
+	if p != "custom" || u != "http://127.0.0.1:2048/v1" || m != "gemini-4-neon" || k != "sk-stale-custom-secret" {
+		t.Fatalf("custom resolution mismatch: provider=%q url=%q model=%q key=%q", p, u, m, k)
+	}
+
+	// 4. Explicit provider-scoped codex_model in settings is honored when set.
+	if _, err := store.Presets.PatchSettings(map[string]any{
+		"oai_settings": map[string]any{
+			"chat_completion_source": "codex",
+			"codex_model":            "deepseek-flash",
+		},
+	}); err != nil {
+		t.Fatalf("PatchSettings codex_model: %v", err)
+	}
+	_, _, m, _ = eng.ResolveConnection(ExecOptions{}, preset)
+	if m != "deepseek-flash" {
+		t.Fatalf("codex_model = %q, want deepseek-flash", m)
+	}
+}

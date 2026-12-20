@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -111,6 +112,21 @@ func validateCLIModel(raw string) (string, error) {
 	return m, nil
 }
 
+func validateCLIBaseURL(raw string) (string, error) {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(u, "\x00\r\n") {
+		return "", fmt.Errorf("invalid CLI base_url %q", raw)
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return "", fmt.Errorf("CLI base_url must start with http:// or https://: %q", raw)
+	}
+	return u, nil
+}
+
 func (c *Client) generateViaCLI(ctx context.Context, engine string, req GenerateRequest, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	binPath, err := c.resolveEngineBinary(engine, req.Provider)
 	if err != nil {
@@ -132,7 +148,10 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 		return nil, err
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	baseURL, err := validateCLIBaseURL(req.BaseURL)
+	if err != nil {
+		return nil, err
+	}
 	if baseURL == "" && (req.Provider == "openrouter" || req.Provider == "deepseek" || req.Provider == "ollama") {
 		baseURL = DefaultBaseURL(req.Provider)
 	}
@@ -144,13 +163,16 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 		envOverrides["HTTPS_PROXY"] = c.ProxyURL
 	}
 
+	codexCustomBaseURL := ""
 	switch engine {
 	case "codex":
 		if baseURL != "" && !strings.EqualFold(baseURL, DefaultBaseURL("openai")) {
 			envOverrides["OPENAI_BASE_URL"] = baseURL
+			codexCustomBaseURL = baseURL
 		}
 		if apiKey != "" {
 			envOverrides["OPENAI_API_KEY"] = apiKey
+			envOverrides["CODEX_API_KEY"] = apiKey
 		}
 	case "claude":
 		if baseURL != "" && !strings.EqualFold(baseURL, DefaultBaseURL("anthropic")) {
@@ -172,7 +194,8 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 
 	switch engine {
 	case "codex":
-		return runCodexCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
+		forceOpenAIProvider := codexCustomBaseURL == "" && req.Provider == "openai" && apiKey != ""
+		return runCodexCLI(ctx, binPath, workDir, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, sandbox, effort, promptText, onDelta)
 	case "claude":
 		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, promptText, onDelta)
 	case "grok":
@@ -295,13 +318,29 @@ type codexNDJSONEvent struct {
 	} `json:"usage"`
 }
 
-func runCodexCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runCodexCLI(ctx context.Context, binPath, workDir string, env []string, secret, customBaseURL string, forceOpenAIProvider bool, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{
 		"--ask-for-approval", "never",
 		"--sandbox", sandbox,
 		"--disable", "memories",
-		"exec", "--json", "--skip-git-repo-check", "--ephemeral",
 	}
+	if customBaseURL != "" {
+		// Override any default model_provider in ~/.codex/config.toml (e.g. deepseek) so custom
+		// OpenAI-compatible endpoints (such as local 127.0.0.1 proxies) are actually targeted while
+		// still reading the API key strictly from the child process environment (never argv).
+		args = append(args,
+			"-c", `model_provider="voidwaifu_custom"`,
+			"-c", `model_providers.voidwaifu_custom.name="voidwaifu_custom"`,
+			"-c", "model_providers.voidwaifu_custom.base_url="+strconv.Quote(customBaseURL),
+			"-c", `model_providers.voidwaifu_custom.wire_api="responses"`,
+		)
+		if secret != "" {
+			args = append(args, "-c", `model_providers.voidwaifu_custom.env_key="OPENAI_API_KEY"`)
+		}
+	} else if forceOpenAIProvider {
+		args = append(args, "-c", `model_provider="openai"`)
+	}
+	args = append(args, "exec", "--json", "--skip-git-repo-check", "--ephemeral")
 	if model != "" {
 		args = append(args, "-m", model)
 	}

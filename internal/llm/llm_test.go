@@ -117,10 +117,22 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":42,"output_token
 		t.Fatalf("unexpected usage: %+v", res.Usage)
 	}
 
-	// Verify API key was NEVER passed on argv and WAS injected via child env.
+	// Verify API key was NEVER passed on argv, custom model_provider override WAS passed,
+	// and secrets were injected strictly via child env.
 	argsBytes, _ := os.ReadFile(argLog)
-	if strings.Contains(string(argsBytes), "sk-super-secret-env-only-9999") {
-		t.Fatalf("SECURITY VIOLATION: API key leaked into codex argv: %s", string(argsBytes))
+	argsStr := string(argsBytes)
+	if strings.Contains(argsStr, "sk-super-secret-env-only-9999") {
+		t.Fatalf("SECURITY VIOLATION: API key leaked into codex argv: %s", argsStr)
+	}
+	for _, wantArg := range []string{
+		`model_provider="voidwaifu_custom"`,
+		`model_providers.voidwaifu_custom.base_url="https://relay.example.invalid/v1"`,
+		`model_providers.voidwaifu_custom.env_key="OPENAI_API_KEY"`,
+		`model_providers.voidwaifu_custom.wire_api="responses"`,
+	} {
+		if !strings.Contains(argsStr, wantArg) {
+			t.Fatalf("expected codex custom provider override %q in argv, got:\n%s", wantArg, argsStr)
+		}
 	}
 	envBytes, _ := os.ReadFile(envLog)
 	if !strings.Contains(string(envBytes), "OPENAI_BASE_URL=https://relay.example.invalid/v1") {
@@ -352,5 +364,57 @@ exit 1
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "Not signed in") {
 		t.Fatalf("expected clean grok auth error, got: %v", err)
+	}
+}
+
+func TestCodexProviderOverrideModesAndValidation(t *testing.T) {
+	argLog := filepath.Join(t.TempDir(), "codex-args.txt")
+	fakeCodex := writeFakeCLIScript(t, "codex", `
+printf '%s\n' "$@" > "`+argLog+`"
+cat >/dev/null
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'
+`)
+
+	client := NewClient("")
+	client.BinaryResolver = func(engine string) (string, error) { return fakeCodex, nil }
+
+	// 1. Direct codex login without custom base_url must NOT inject model_provider overrides.
+	if _, err := client.Generate(context.Background(), GenerateRequest{
+		Provider: "codex",
+		Messages: []Message{{Role: "user", Content: "Hi"}},
+	}, nil); err != nil {
+		t.Fatalf("direct codex Generate failed: %v", err)
+	}
+	argsBytes, _ := os.ReadFile(argLog)
+	if strings.Contains(string(argsBytes), "model_provider=") {
+		t.Fatalf("direct codex should preserve ~/.codex/config.toml, got argv:\n%s", string(argsBytes))
+	}
+
+	// 2. Local custom endpoint without API key must set voidwaifu_custom base_url without env_key.
+	if _, err := client.Generate(context.Background(), GenerateRequest{
+		Provider: "custom",
+		BaseURL:  "http://127.0.0.1:2048/v1/",
+		Model:    "gemini-4-neon",
+		Messages: []Message{{Role: "user", Content: "Hi"}},
+	}, nil); err != nil {
+		t.Fatalf("keyless custom Generate failed: %v", err)
+	}
+	argsBytes, _ = os.ReadFile(argLog)
+	argsStr := string(argsBytes)
+	if !strings.Contains(argsStr, `model_providers.voidwaifu_custom.base_url="http://127.0.0.1:2048/v1"`) {
+		t.Fatalf("expected normalized custom base_url in argv, got:\n%s", argsStr)
+	}
+	if strings.Contains(argsStr, "env_key=") {
+		t.Fatalf("keyless custom endpoint must not set env_key, got:\n%s", argsStr)
+	}
+
+	// 3. Invalid scheme base_url must be rejected before spawning CLI.
+	if _, err := client.Generate(context.Background(), GenerateRequest{
+		Provider: "custom",
+		BaseURL:  "file:///etc/passwd",
+		Messages: []Message{{Role: "user", Content: "Hi"}},
+	}, nil); err == nil {
+		t.Fatalf("expected error for non-http base_url")
 	}
 }

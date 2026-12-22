@@ -212,21 +212,42 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 }
 
 func buildChildEnv(overrides map[string]string) []string {
-	if len(overrides) == 0 {
-		return os.Environ()
-	}
 	base := os.Environ()
-	out := make([]string, 0, len(base)+len(overrides))
+	merged := make(map[string]string, len(overrides)+3)
+	for k, v := range overrides {
+		if k != "" {
+			merged[k] = v
+		}
+	}
+	if _, hasTmp := merged["TMPDIR"]; !hasTmp {
+		curTmp := strings.TrimSpace(envLookupValue(base, "TMPDIR"))
+		if curTmp == "" || !isWritableTempDir(curTmp, false) {
+			if validTmp := ResolveWritableTempDirForEnv(base); validTmp != "" {
+				merged["TMPDIR"] = validTmp
+				for _, altKey := range []string{"TMP", "TEMP"} {
+					if _, hasAlt := merged[altKey]; !hasAlt {
+						if altVal := strings.TrimSpace(envLookupValue(base, altKey)); altVal != "" && !isWritableTempDir(altVal, false) {
+							merged[altKey] = validTmp
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(merged))
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
 		if ok {
-			if _, replaced := overrides[k]; replaced {
+			if _, replaced := merged[k]; replaced {
 				continue
 			}
 		}
 		out = append(out, kv)
 	}
-	for k, v := range overrides {
+	for k, v := range merged {
 		if k == "" {
 			continue
 		}

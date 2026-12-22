@@ -723,3 +723,99 @@ func TestRealCodexAppServerPassthroughExecutesBuiltInToolThenCarrier(t *testing.
 		t.Fatalf("expected carrier prompt harmonized for built-in tools, got:\n%s", gotStep2)
 	}
 }
+
+func TestUnwritableCrossUIDTmpDirSelfHealing(t *testing.T) {
+	fallbackParent := t.TempDir()
+	fakePrefix := filepath.Join(fallbackParent, "termux-usr")
+	fakePrefixTmp := filepath.Join(fakePrefix, "tmp")
+
+	// Simulate Android cross-UID unwritable TMPDIR (e.g. /data/user/0/net.usbbridge.notify/cache)
+	lockedParent := filepath.Join(t.TempDir(), "locked")
+	if err := os.MkdirAll(lockedParent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedParent, 0o700) })
+	poisonTmp := filepath.Join(lockedParent, "net.usbbridge.notify", "cache")
+
+	env := []string{
+		"TMPDIR=" + poisonTmp,
+		"TMP=" + poisonTmp,
+		"PREFIX=" + fakePrefix,
+		"HOME=" + filepath.Join(fallbackParent, "home"),
+	}
+	resolved := ResolveWritableTempDirForEnv(env)
+	if resolved != fakePrefixTmp {
+		t.Fatalf("expected fallback to $PREFIX/tmp (%q), got %q", fakePrefixTmp, resolved)
+	}
+
+	t.Setenv("TMPDIR", poisonTmp)
+	t.Setenv("TMP", poisonTmp)
+	t.Setenv("PREFIX", fakePrefix)
+	healed := EnsureWritableTempDir()
+	if healed != fakePrefixTmp {
+		t.Fatalf("EnsureWritableTempDir() = %q, want %q", healed, fakePrefixTmp)
+	}
+	if got := os.Getenv("TMPDIR"); got != fakePrefixTmp {
+		t.Fatalf("os.Getenv(TMPDIR) = %q, want %q", got, fakePrefixTmp)
+	}
+
+	// Verify buildChildEnv also sanitizes poisoned TMPDIR even if process TMPDIR gets poisoned later.
+	t.Setenv("TMPDIR", poisonTmp)
+	childEnv := buildChildEnv(nil)
+	if gotChildTmp := envLookupValue(childEnv, "TMPDIR"); gotChildTmp != fakePrefixTmp {
+		t.Fatalf("childEnv TMPDIR = %q, want %q", gotChildTmp, fakePrefixTmp)
+	}
+
+	// If real codex is installed, verify passthrough succeeds even when TMPDIR is poisoned.
+	realCodex, err := exec.LookPath("codex")
+	if err != nil || !supportsCodexAppServer(realCodex) {
+		return
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []map[string]any{
+			{"type": "response.created", "response": map[string]any{"id": "resp_tmp", "object": "response", "status": "in_progress", "output": []any{}}},
+			{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "msg_tmp", "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}},
+			{"type": "response.output_text.delta", "item_id": "msg_tmp", "output_index": 0, "content_index": 0, "delta": "TMPDIR_HEALED_OK"},
+			{"type": "response.completed", "response": map[string]any{"id": "resp_tmp", "object": "response", "status": "completed", "usage": map[string]any{"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}, "output": []any{
+				map[string]any{"id": "msg_tmp", "type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": "TMPDIR_HEALED_OK"}}},
+			}}},
+		}
+		for _, ev := range events {
+			b, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], b)
+		}
+	}))
+	defer upstream.Close()
+
+	res, err := runCodexAppServerPassthrough(
+		context.Background(),
+		realCodex,
+		fallbackParent,
+		[]string{
+			"PATH=" + os.Getenv("PATH"),
+			"TMPDIR=" + poisonTmp,
+			"PREFIX=" + fakePrefix,
+			"HOME=" + filepath.Join(fallbackParent, "home"),
+			"OPENAI_API_KEY=test-key",
+			"OPENAI_BASE_URL=" + upstream.URL + "/v1",
+		},
+		"test-key",
+		upstream.URL+"/v1",
+		false,
+		"gpt-5.4",
+		"danger-full-access",
+		"",
+		GenerateRequest{
+			PassthroughMode: true,
+			Messages:        []Message{{Role: "user", Content: "ping"}},
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("passthrough with poisoned TMPDIR failed: %v", err)
+	}
+	if res.Content != "TMPDIR_HEALED_OK" {
+		t.Fatalf("unexpected passthrough content: %q", res.Content)
+	}
+}

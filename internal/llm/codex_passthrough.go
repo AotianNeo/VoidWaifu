@@ -189,7 +189,8 @@ func runCodexAppServerPassthrough(
 	req GenerateRequest,
 	onDelta func(StreamDelta),
 ) (*GenerateResult, error) {
-	tmpRoot, err := os.MkdirTemp("", "vw-codex-st-*")
+	tmpBase := ResolveWritableTempDirForEnv(baseEnv)
+	tmpRoot, err := os.MkdirTemp(tmpBase, "vw-codex-st-*")
 	if err != nil {
 		return nil, fmt.Errorf("codex passthrough temp dir: %w", err)
 	}
@@ -500,10 +501,17 @@ func runCodexAppServerPassthrough(
 		cfg.WriteString("web_search = \"disabled\"\n\n")
 	}
 
+	var shellSetPairs []string
 	if realHome != "" {
+		shellSetPairs = append(shellSetPairs, fmt.Sprintf("HOME = %s", strconv.Quote(realHome)))
+	}
+	if tmpBase != "" {
+		shellSetPairs = append(shellSetPairs, fmt.Sprintf("TMPDIR = %s", strconv.Quote(tmpBase)))
+	}
+	if len(shellSetPairs) > 0 {
 		cfg.WriteString("[shell_environment_policy]\n")
 		cfg.WriteString("inherit = \"all\"\n")
-		fmt.Fprintf(&cfg, "set = { HOME = %s }\n\n", strconv.Quote(realHome))
+		fmt.Fprintf(&cfg, "set = { %s }\n\n", strings.Join(shellSetPairs, ", "))
 	}
 
 	if enableBuiltInTools {
@@ -548,10 +556,19 @@ func runCodexAppServerPassthrough(
 		return nil, fmt.Errorf("codex passthrough config: %w", wErr)
 	}
 
-	childEnv := replaceEnvValues(baseEnv, map[string]string{
+	childOverrides := map[string]string{
 		"CODEX_HOME": codexHome,
 		"HOME":       fakeHome,
-	})
+	}
+	if tmpBase != "" {
+		childOverrides["TMPDIR"] = tmpBase
+		for _, altKey := range []string{"TMP", "TEMP"} {
+			if altVal := strings.TrimSpace(envLookupValue(baseEnv, altKey)); altVal != "" && !isWritableTempDir(altVal, false) {
+				childOverrides[altKey] = tmpBase
+			}
+		}
+	}
+	childEnv := replaceEnvValues(baseEnv, childOverrides)
 
 	cmd := exec.CommandContext(ctx, binPath, "app-server", "--listen", "stdio://")
 	cmd.Dir = workDir

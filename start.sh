@@ -4,6 +4,20 @@ set -euo pipefail
 # Ensure working directory is the repository root
 cd "$(dirname "$0")"
 
+# Heal cross-UID or missing TMPDIR (e.g. Termux processes spawned via usb-bridge/su wrappers)
+if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; then
+    for cand in "${PREFIX:-}/tmp" "/data/data/com.termux/files/usr/tmp" "/tmp" "${HOME:-}/.cache/voidwaifu-tmp" "$PWD/.voidwaifu-tmp"; do
+        [ -z "$cand" ] || [ "$cand" = "/tmp" -a ! -d "/tmp" ] && continue
+        if [ "$cand" != "/tmp" ] && [ "$cand" != "/data/data/com.termux/files/usr/tmp" ] && [ ! -d "$cand" ]; then
+            mkdir -p "$cand" 2>/dev/null || continue
+        fi
+        if [ -d "$cand" ] && [ -w "$cand" ]; then
+            export TMPDIR="$cand"
+            break
+        fi
+    done
+fi
+
 BINARY="./voidwaifu"
 STAMP_FILE=".voidwaifu-build.sha256"
 FORCE_BUILD="${VOIDWAIFU_FORCE_BUILD:-0}"

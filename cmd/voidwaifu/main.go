@@ -48,6 +48,8 @@ func main() {
 }
 
 func run(rawArgs []string) int {
+	llm.EnsureRuntimeEnv()
+
 	gf, remaining, err := parseGlobalFlags(rawArgs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "voidwaifu: %v\n", err)

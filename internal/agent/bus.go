@@ -171,6 +171,8 @@ func ResourcesForAPIPath(method, apiPath string) []string {
 		return []string{"sync"}
 	case matchesAPIPrefix(p, "/api/v1/pocketagent"):
 		return []string{"pocketagent"}
+	case matchesAPIPrefix(p, "/api/v1/extensions"), matchesAPIPrefix(p, "/api/v1/server-plugins"):
+		return []string{"extensions"}
 	default:
 		return nil
 	}

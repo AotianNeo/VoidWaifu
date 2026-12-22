@@ -12,7 +12,7 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 	stUser := filepath.Join(fakeST, "data", DefaultUserHandle)
 
 	// Build a realistic SillyTavern user directory
-	for _, sub := range []string{"characters", "chats/Aria", "worlds", "OpenAI Settings", "groups", "group chats"} {
+	for _, sub := range []string{"extensions/third-party/demo/assets", "characters", "chats/Aria", "worlds", "OpenAI Settings", "groups", "group chats"} {
 		if err := os.MkdirAll(filepath.Join(stUser, sub), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", sub, err)
 		}
@@ -44,6 +44,29 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 		t.Fatalf("write secrets: %v", err)
 	}
 
+	files := map[string]string{"manifest.json": `{"display_name":"Demo"}`, "index.js": "export default 1", "assets/style.css": "body {}"}
+	ext := filepath.Join(stUser, "extensions/third-party/demo")
+	for file, data := range files {
+		if err := os.WriteFile(filepath.Join(ext, file), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(stUser, "secrets.json"), filepath.Join(ext, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(fakeST, "public", "scripts", "extensions", "third-party")
+	for _, name := range []string{"demo", "shared"} {
+		dir := filepath.Join(global, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"display_name":"Shared"}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(global, ".gitkeep"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
 	vwData := filepath.Join(tmp, "voidwaifu-data")
 	if _, err := OpenStore(vwData, DefaultUserHandle); err != nil {
 		t.Fatalf("OpenStore vwData: %v", err)
@@ -58,7 +81,7 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 	for _, c := range cands {
 		if canonicalPath(c.RootPath) == canonicalPath(stUser) {
 			found = true
-			if c.Characters < 1 || c.Chats != 1 || c.Worlds < 1 || c.Presets < 1 || c.Groups != 1 || !c.HasSettings || !c.HasSecrets {
+			if c.Extensions != 2 || c.Characters < 1 || c.Chats != 1 || c.Worlds < 1 || c.Presets < 1 || c.Groups != 1 || !c.HasSettings || !c.HasSecrets {
 				t.Fatalf("unexpected candidate stats: %+v", c)
 			}
 		}
@@ -75,7 +98,7 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportSillyTavernData: %v", err)
 	}
-	if res.Characters < 1 || res.Chats != 1 || res.Worlds < 1 || res.Presets < 1 || res.Groups != 1 || !res.Settings || !res.Secrets {
+	if res.Extensions != 2 || res.Characters < 1 || res.Chats != 1 || res.Worlds < 1 || res.Presets < 1 || res.Groups != 1 || !res.Settings || !res.Secrets {
 		t.Fatalf("unexpected import result: %+v", res)
 	}
 
@@ -94,6 +117,38 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 	if fi, err := os.Stat(vwStore.Dirs.SecretsFile); err != nil || fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("imported secrets.json permissions unsafe: err=%v mode=%o", err, fi.Mode().Perm())
 	}
+
+	if _, err := os.Stat(filepath.Join(vwStore.Dirs.Extensions, "shared", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(vwStore.Dirs.Extensions, "demo")
+	for _, root := range []string{ext, dst} {
+		for file, data := range files {
+			b, err := os.ReadFile(filepath.Join(root, file))
+			if err != nil || string(b) != data {
+				t.Fatalf("%s/%s: %q %v", root, file, b, err)
+			}
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "escape")); !os.IsNotExist(err) {
+		t.Fatal("copied escaping link")
+	}
+	t.Run("overwrite nested and global extensions", func(t *testing.T) {
+		for _, src := range []string{ext, filepath.Join(global, "shared")} {
+			if err := os.WriteFile(filepath.Join(src, "manifest.json"), []byte(`{"version":"2"}`), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := ImportSillyTavernData(fakeST, vwData, DefaultUserHandle, ImportOptions{Overwrite: true}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"demo", "shared"} {
+			b, err := os.ReadFile(filepath.Join(vwStore.Dirs.Extensions, name, "manifest.json"))
+			if err != nil || string(b) != `{"version":"2"}` {
+				t.Fatalf("%s: %s %v", name, b, err)
+			}
+		}
+	})
 
 	// Verify original SillyTavern source files remain untouched
 	if _, err := os.Stat(filepath.Join(stUser, "chats", "Aria", "session1.jsonl")); err != nil {
@@ -115,5 +170,37 @@ func TestScanAndImportSillyTavernData(t *testing.T) {
 	}
 	if ShouldPromptMigration(vwData2, DefaultUserHandle) {
 		t.Fatalf("expected ShouldPromptMigration=false after dismiss")
+	}
+}
+
+func TestGlobalExtensionsRequireLocalProfile(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{"public/scripts/extensions/third-party/some-ext/manifest.json", "data/default-user/characters/card.png", "secrets.json"} {
+		file := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("{}"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backups := filepath.Join(root, "data/backups")
+	if err := os.MkdirAll(backups, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := inspectUserDataDir(backups, root, "backups", "v1.12+"); ok {
+		t.Fatal("shared files counted as local data")
+	}
+	var handles []string
+	for _, c := range ScanSillyTavernDirs("", root) {
+		if c.InstallDir == canonicalPath(root) {
+			handles = append(handles, c.UserHandle)
+			if c.Extensions != 1 {
+				t.Fatal(c)
+			}
+		}
+	}
+	if len(handles) != 1 || handles[0] != DefaultUserHandle {
+		t.Fatal(handles)
 	}
 }

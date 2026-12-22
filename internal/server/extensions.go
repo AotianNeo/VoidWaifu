@@ -769,7 +769,7 @@ func (s *Server) handleMigrateImport(w http.ResponseWriter, r *http.Request) {
 	if s.eventBus != nil {
 		s.eventBus.Publish(agent.LiveEvent{
 			Type:      "resource.changed",
-			Resources: []string{"characters", "chats", "worlds", "presets", "rooms", "settings", "secrets"},
+			Resources: []string{"characters", "chats", "worlds", "presets", "rooms", "settings", "secrets", "extensions"},
 			Payload:   res,
 		})
 	}

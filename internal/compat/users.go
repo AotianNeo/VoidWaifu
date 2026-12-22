@@ -27,6 +27,7 @@ type UserDirectories struct {
 	Context         string
 	SysPrompts      string
 	Reasoning       string
+	Extensions      string
 	Themes          string
 	Backups         string
 	Thumbnails      string
@@ -61,6 +62,7 @@ func ResolveUserDirectories(dataRoot string, handle string) (*UserDirectories, e
 		Context:         filepath.Join(userRoot, "context"),
 		SysPrompts:      filepath.Join(userRoot, "sysprompt"),
 		Reasoning:       filepath.Join(userRoot, "reasoning"),
+		Extensions:      filepath.Join(userRoot, "extensions"),
 		Themes:          filepath.Join(userRoot, "themes"),
 		Backups:         filepath.Join(userRoot, "backups"),
 		Thumbnails:      filepath.Join(userRoot, "thumbnails"),
@@ -83,7 +85,7 @@ func ResolveUserDirectories(dataRoot string, handle string) (*UserDirectories, e
 		dirs.Context,
 		dirs.SysPrompts,
 		dirs.Reasoning,
-		dirs.Themes,
+		dirs.Extensions, dirs.Themes,
 		dirs.Backups,
 		dirs.Thumbnails,
 		dirs.UserAvatars,

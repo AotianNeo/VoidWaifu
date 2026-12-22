@@ -263,6 +263,15 @@ func (s *PresetStore) SaveSettings(settings map[string]any) error {
 
 // PatchSettings deep-merges patch into the user's settings.json atomically and returns the merged settings.
 func (s *PresetStore) PatchSettings(patch map[string]any) (map[string]any, error) {
+	return s.patchSettings(patch, false)
+}
+
+// SaveSTSettings accepts a complete extension_settings snapshot alongside partial settings.
+func (s *PresetStore) SaveSTSettings(patch map[string]any) (map[string]any, error) {
+	return s.patchSettings(patch, true)
+}
+
+func (s *PresetStore) patchSettings(patch map[string]any, replaceExtensions bool) (map[string]any, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 
@@ -271,6 +280,9 @@ func (s *PresetStore) PatchSettings(patch map[string]any) (map[string]any, error
 		return nil, err
 	}
 	if len(patch) > 0 {
+		if _, ok := patch["extension_settings"].(map[string]any); ok && replaceExtensions {
+			delete(current, "extension_settings")
+		}
 		deepMergeMaps(current, patch)
 	}
 	if err := s.writeSettingsUnlocked(current); err != nil {

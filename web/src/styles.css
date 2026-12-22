@@ -3686,3 +3686,158 @@ html[dir="rtl"] .vw-agent-action-card.is-error {
   white-space: nowrap;
   color: var(--text-dim);
 }
+
+/* Browser extensions and Node.js plugins */
+.vw-nav { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.vw-nav-btn { flex: none; white-space: nowrap; }
+.vw-composer-input, .vw-composer-inner, .vw-composer-box { min-width: 0; }
+.vw-extensions-page {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 24px max(20px, calc((100% - 1140px) / 2));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.vw-extensions-page :is(h1, h2) { margin: 0; line-height: 1.35; }
+.vw-extensions-page h1 { font-size: 21px; }
+.vw-extensions-page h2 { font-size: 15px; }
+.vw-extensions-page a { color: var(--btn-accent-text); }
+.vw-ext-grid, .vw-ext-settings-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
+}
+.vw-ext-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.vw-ext-grid .vw-ext-actions:last-child { margin-top: auto; }
+.vw-ext-install-bar, .vw-ext-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.vw-ext-install-bar .vw-input { flex: 1 1 150px; }
+.vw-ext-install-bar .vw-input:first-child { flex: 3 1 300px; }
+:is(.vw-ext-actions, .vw-ext-install-bar) > * { min-width: 0; max-width: 100%; white-space: normal; }
+.vw-ext-actions :is([role=switch], h2 + button) { margin-inline-start: auto; }
+.vw-ext-actions [role=switch] {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  cursor: pointer;
+  border-radius: 20px;
+  background: var(--border-strong);
+  padding: 3px;
+}
+.vw-ext-actions [role=switch]::before {
+  display: block;
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.vw-ext-actions [role=switch]:checked { background: var(--accent-violet); }
+.vw-ext-actions [role=switch]:checked::before { margin-inline-start: auto; }
+.vw-ext-badge {
+  width: fit-content;
+  border-radius: 12px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--text-1);
+  background: var(--bg-3);
+}
+.vw-ext-badge.is-active { color: var(--btn-accent-text); background: var(--btn-accent-bg); }
+.vw-ext-badge.is-error { color: var(--btn-danger-text); background: var(--btn-danger-bg); }
+.vw-server-plugins-card summary { cursor: pointer; color: var(--text-1); }
+.vw-server-plugins-logs {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 16rem;
+  background: var(--bg-2);
+  padding: 12px;
+  font-size: 12px;
+}
+.vw-ext-settings-grid:has(.vw-st-settings-col > *) + .vw-field-hint,
+.vw-st-ext-menu:has(> *) + .vw-field-hint, .vw-st-settings-col:empty { display: none; }
+.vw-ext-menu-anchor { position: relative; flex: none; }
+#extensionsMenuButton { font-size: 19px; width: 32px; height: 32px; padding: 0; }
+.vw-ext-menu-popover {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + 12px);
+  width: min(320px, 100vw - 60px);
+  max-height: 44dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  z-index: 20;
+  padding: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 30px #0002;
+}
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) {
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--text-0);
+  font-size: 13px;
+  line-height: 1.5;
+}
+:where(#extensions_settings, #extensions_settings2, #extensionsMenu) :where(.inline-drawer, .text_pole, .menu_button, input:not([type=checkbox], [type=radio], [type=range], [type=color]), select, textarea) {
+  max-width: 100%;
+  min-width: 0;
+  background: var(--bg-2);
+  color: var(--text-0);
+  border: 1px solid var(--border);
+  padding: 7px;
+  border-radius: 8px;
+  margin-block: 3px;
+}
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) :is(.inline-drawer-header, .inline-drawer-toggle, .checkbox_label, .extensionsMenuExtension, .list-group-item, .menu_button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 6px;
+  color: var(--text-1);
+  border-radius: 6px;
+}
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) :is(.inline-drawer-toggle, .extensionsMenuExtension, .list-group-item, .menu_button):hover {
+  color: var(--btn-accent-text);
+  background: var(--btn-accent-bg);
+}
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) .inline-drawer-content {
+  display: none;
+  overflow: hidden;
+  padding-inline: 6px;
+}
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) .inline-drawer-content.openDrawer { display: block; }
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) .inline-drawer-icon { margin-inline-start: auto; }
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) .inline-drawer-icon:empty::before { content: '⌄'; }
+:is(#extensions_settings, #extensions_settings2, #extensionsMenu) .inline-drawer-icon.up { transform: rotate(180deg); }
+@media (max-width: 768px) {
+  .vw-nav { scrollbar-width: none; }
+  .vw-extensions-page { padding: 14px; gap: 12px; }
+  .vw-ext-settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .vw-ext-card { padding: 12px; }
+}
+@media (max-width: 420px) {
+  .vw-extensions-page { padding: 10px; }
+  .vw-extensions-page h1 { font-size: 18px; }
+  .vw-ext-install-bar .vw-input { flex-basis: 100%; }
+  .vw-ext-install-bar button { margin-inline-start: auto; }
+  .vw-composer-box { gap: 4px; }
+}

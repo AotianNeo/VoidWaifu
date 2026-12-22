@@ -31,10 +31,16 @@ type globalFlags struct {
 	listenSet      bool
 	devWebDir         string
 	noImportPrompt    bool
-	browserLaunchSet  bool
-	browserLaunch     bool
-	browserApp        string
-	browserAppSet     bool
+	browserLaunchSet      bool
+	browserLaunch         bool
+	browserApp            string
+	browserAppSet         bool
+	enableServerPlugins   bool
+	enableServerPluginsSet bool
+	extensionsEnabled     bool
+	extensionsEnabledSet  bool
+	pluginsDir            string
+	pluginsDirSet         bool
 }
 
 func main() {
@@ -77,6 +83,15 @@ func run(rawArgs []string) int {
 	}
 	if gf.browserAppSet {
 		cfg.BrowserLaunchBrowser = gf.browserApp
+	}
+	if gf.enableServerPluginsSet {
+		cfg.EnableServerPlugins = gf.enableServerPlugins
+	}
+	if gf.extensionsEnabledSet {
+		cfg.ExtensionsEnabled = gf.extensionsEnabled
+	}
+	if gf.pluginsDirSet {
+		cfg.ServerPluginsDir = gf.pluginsDir
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -293,6 +308,27 @@ func parseGlobalFlags(args []string) (globalFlags, []string, error) {
 				gf.browserLaunch = true
 				gf.browserLaunchSet = true
 			}
+		case "enable-server-plugins", "enableserverplugins":
+			if hasEq {
+				b, err := strconv.ParseBool(strings.TrimSpace(val))
+				if err != nil {
+					return gf, nil, fmt.Errorf("invalid --enable-server-plugins value %q: %w", val, err)
+				}
+				gf.enableServerPlugins = b
+			} else {
+				gf.enableServerPlugins = true
+			}
+			gf.enableServerPluginsSet = true
+		case "no-extensions":
+			gf.extensionsEnabled = false
+			gf.extensionsEnabledSet = true
+		case "plugins-dir", "pluginsdir":
+			v, err := consumeValue()
+			if err != nil {
+				return gf, nil, err
+			}
+			gf.pluginsDir = strings.TrimSpace(v)
+			gf.pluginsDirSet = true
 		default:
 			rest = append(rest, arg)
 		}

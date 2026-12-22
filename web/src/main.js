@@ -22,6 +22,8 @@ import { createCharactersView } from './views/characters.js';
 import { createWorldInfoView } from './views/worldinfo.js';
 import { createPresetsView, normalizeSecretsList, normalizeEngineStatus } from './views/presets.js';
 import { createSyncView } from './views/sync.js';
+import { initSTCompat, loadSTExtensions, getRuntime, extensionLoader } from './st_compat/index.js';
+import { createExtensionsView, ensureSTDomHosts, applyExtensionResources, refreshExtensions } from './views/extensions.js';
 import { createPocketAgentView } from './views/pocketagent.js';
 
 function getNavItems() {
@@ -32,6 +34,7 @@ function getNavItems() {
     { id: 'worldinfo', label: t('World Info') },
     { id: 'presets', label: t('Engines') },
     { id: 'sync', label: t('Cloud Sync') },
+    { id: 'extensions', label: t('Extensions') },
     { id: 'pocketagent', label: t('PocketAgent') },
   ];
 }
@@ -46,12 +49,30 @@ function unwrapArray(res, ...keys) {
   return [];
 }
 
+// Extensions often retain a reference to their settings in event handlers.
+// Reconcile server snapshots in place so a save-triggered SSE refresh keeps those references live.
+function reconcileExtensionSettings(current, incoming) {
+  if (!current || !incoming || typeof current !== 'object' || typeof incoming !== 'object' ||
+      Array.isArray(current) !== Array.isArray(incoming) || !Object.isExtensible(current)) return incoming;
+  for (const key of Object.keys(current)) {
+    if (!Object.hasOwn(incoming, key)) delete current[key];
+  }
+  for (const [key, value] of Object.entries(incoming)) {
+    if (Object.hasOwn(current, key)) current[key] = reconcileExtensionSettings(current[key], value);
+    else Object.defineProperty(current, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  if (Array.isArray(current)) current.length = incoming.length;
+  return current;
+}
+
 async function boot() {
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
 
   // Auto-detect browser language & load active locale BEFORE first view mount
   await initI18n();
+  ensureSTDomHosts();
+  initSTCompat();
 
   let activeViewController = null;
 
@@ -238,6 +259,7 @@ async function boot() {
     let languageChanged = false;
     let activeCharacterRemoved = false;
 
+    if (batchSet.has('extensions')) jobs.push(refreshExtensions());
     if (batchSet.has('characters')) {
       jobs.push(
         api.listCharacters().then(async (res) => {
@@ -296,6 +318,7 @@ async function boot() {
       jobs.push(
         api.getSettings().then(async (res) => {
           if (res && typeof res === 'object') {
+            res.extension_settings = reconcileExtensionSettings(store.settings.extension_settings, res.extension_settings);
             store.settings = res;
             if (
               (res.voidwaifu_theme === 'obsidian' || res.voidwaifu_theme === 'light') &&
@@ -321,31 +344,36 @@ async function boot() {
         (async () => {
           if (store.activeCharacterAvatar && !store.streaming) {
             try {
-              const chatsRes = await api.listChats(store.activeCharacterAvatar);
+              const { activeCharacterAvatar: avatar, activeChatFile: file, generationEpoch } = store;
+              const current = () => !store.streaming && generationEpoch === store.generationEpoch &&
+                avatar === store.activeCharacterAvatar && file === store.activeChatFile;
+              const chatsRes = await api.listChats(avatar);
+              if (!current()) return;
               store.chats = unwrapArray(chatsRes, 'chats', 'files', 'items');
               const targetFile = store.activeChatFile || extractChatFileName(store.chats[0]);
               if (targetFile) {
                 try {
-                  const data = await api.getChat(store.activeCharacterAvatar, targetFile);
-                  store.activeChatFile = data?.file_name || data?.file || targetFile;
-                  store.chatHeader = data?.header || {};
-                  store.messages = Array.isArray(data?.messages) ? data.messages : [];
-                  store.chatSize = Number(data?.file_size ?? data?.size ?? 0);
-                  store.chatTailHash = String(data?.tail_hash || data?.tailHash || '');
-                } catch {
+                  await loadChat(targetFile);
+                } catch (err) {
+                  if (!current() || err.status !== 404) return;
                   const fallbackFile = extractChatFileName(store.chats[0]);
                   if (fallbackFile && fallbackFile !== targetFile) {
-                    const data = await api.getChat(store.activeCharacterAvatar, fallbackFile);
-                    store.activeChatFile = data?.file_name || data?.file || fallbackFile;
-                    store.chatHeader = data?.header || {};
-                    store.messages = Array.isArray(data?.messages) ? data.messages : [];
-                    store.chatSize = Number(data?.file_size ?? data?.size ?? 0);
-                    store.chatTailHash = String(data?.tail_hash || data?.tailHash || '');
+                    await loadChat(fallbackFile);
                   } else {
                     store.activeChatFile = null;
                     store.messages = [];
                   }
                 }
+              }
+
+              async function loadChat(name) {
+                const data = await api.getChat(avatar, name);
+                if (!current()) return;
+                store.activeChatFile = data?.file_name || data?.file || name;
+                store.chatHeader = data?.header || {};
+                store.messages = Array.isArray(data?.messages) ? data.messages : [];
+                store.chatSize = Number(data?.file_size ?? data?.size ?? 0);
+                store.chatTailHash = String(data?.tail_hash || data?.tailHash || '');
               }
             } catch {
               // Ignore transient chat reload failures
@@ -466,6 +494,7 @@ async function boot() {
       settings: 'presets',
       sync: 'sync',
       cloud: 'sync',
+      extensions: 'extensions', extension: 'extensions', plugins: 'extensions', plugin: 'extensions',
       pocketagent: 'pocketagent',
       pocket_agent: 'pocketagent',
       pa: 'pocketagent',
@@ -727,6 +756,7 @@ async function boot() {
   // View Mounting & Live i18n Re-Labeling
   // ============================================================
   function mountView(viewId) {
+    viewId = resolveViewId(viewId) || viewId;
     for (const [id, btn] of navButtons.entries()) {
       btn.classList.toggle('is-active', id === viewId);
     }
@@ -746,6 +776,8 @@ async function boot() {
       activeViewController = createPresetsView();
     } else if (viewId === 'sync') {
       activeViewController = createSyncView();
+    } else if (viewId === 'extensions') {
+      activeViewController = createExtensionsView();
     } else if (viewId === 'pocketagent') {
       activeViewController = createPocketAgentView();
     } else {
@@ -852,7 +884,9 @@ async function boot() {
     api.listWorlds(),
     api.listPresets(),
     api.getEngineStatus(),
-  ]).then(([healthR, versionR, settingsR, secretsR, charsR, worldsR, presetsR, enginesR]) => {
+    api.listExtensions(),
+    api.getServerPluginsStatus(),
+  ]).then(([healthR, versionR, settingsR, secretsR, charsR, worldsR, presetsR, enginesR, extensionsR, pluginsR]) => {
     if (healthR.status === 'fulfilled') {
       store.health.ok = true;
       store.health.status = healthR.value?.status || 'ok';
@@ -909,6 +943,9 @@ async function boot() {
       emitState('characters');
     }
 
+    applyExtensionResources(extensionsR.value, pluginsR.value);
+    loadSTExtensions().catch(console.error).finally(() => emitState('extensions'));
+
     // Auto-scan local SillyTavern installations on fresh startup and offer safe 1-click import
     api.scanMigration()
       .then((mig) => {
@@ -934,6 +971,8 @@ async function boot() {
         t('${count} worlds', { count: cand.worlds || 0 }),
         t('${count} presets', { count: cand.presets || 0 }),
       ];
+      const extensions = cand.counts?.extensions ?? cand.extensions;
+      if (extensions != null) parts.push(t('Extensions') + ' × ' + extensions);
       if (cand.groups > 0) parts.push(t('${count} groups', { count: cand.groups }));
       if (cand.has_settings) parts.push('settings.json');
       if (cand.has_secrets) parts.push('secrets.json');
@@ -996,8 +1035,17 @@ async function boot() {
         });
         const count = res?.result?.total_copied ?? 0;
         modal.close();
-        showToast(t('Imported ${count} items from SillyTavern', { count }), 'success', 5000);
-        refreshResources(['characters', 'chats', 'worlds', 'presets', 'rooms', 'settings', 'secrets']);
+        const imported = res.extensions_imported ?? res.result?.extensions ?? res.extensions;
+        const suffix = imported == null ? '' : ' · ' + t('Extensions') + ' × ' + imported;
+        showToast(t('Imported ${count} items from SillyTavern', { count }) + suffix, 'success', 5000);
+        refreshResources(['characters', 'chats', 'worlds', 'presets', 'rooms', 'settings', 'secrets', 'extensions']);
+        if (imported) {
+          api.getSettings().then(settings => {
+            store.settings = settings;
+            emitState('settings');
+            return extensionLoader.loadAllExtensions(getRuntime());
+          }).catch(console.error).finally(() => emitState('extensions'));
+        }
       } catch (err) {
         importBtn.disabled = false;
         skipBtn.disabled = false;

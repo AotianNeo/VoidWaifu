@@ -418,3 +418,23 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens
 		t.Fatalf("expected error for non-http base_url")
 	}
 }
+
+func TestCLIToolTranscript(t *testing.T) {
+	req := GenerateRequest{Messages: []Message{
+		{Role: "developer", Content: "rules"},
+		{Role: "assistant", Content: "preface", ToolCalls: []ToolCall{{ID: "a", Function: ToolFunctionCall{Name: "read_turn_input", Arguments: "{}"}}}},
+		{Role: "tool", ToolCallID: "a", Content: "actual turn"},
+		{Role: "function", Content: "anonymous result"},
+	}, Tools: []ToolDefinition{{Function: ToolFunctionDef{Name: "lookup", Description: "search notes"}}}}
+	got := formatMessagesForCLI(req)
+	for _, part := range []string{"[System]\nrules", "=== Declared Tools ===\nlookup: search notes", "preface\n[Tool Call: read_turn_input({})]", "[Tool Result: read_turn_input (a)]\nactual turn", "[Tool Result]\nanonymous result"} {
+		if !strings.Contains(got, part) {
+			t.Errorf("missing %q in %s", part, got)
+		}
+	}
+	req.ResponseToolName, req.ResponseToolField = "submit_story_output", "response"
+	got = formatMessagesForCLI(req)
+	if strings.Contains(got, "Declared Tools") || !strings.Contains(got, "submit_story_output tool's response argument") {
+		t.Fatal(got)
+	}
+}

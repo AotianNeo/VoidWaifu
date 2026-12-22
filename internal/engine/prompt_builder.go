@@ -125,6 +125,29 @@ func ExpandMacros(text string, vars map[string]string) string {
 	return out
 }
 
+// SillyTavern extension prompt positions.
+const (
+	ExtPromptNone         = -1
+	ExtPromptInPrompt     = 0
+	ExtPromptInChat       = 1
+	ExtPromptBeforePrompt = 2
+)
+
+func orderedExtensionKeys(prompts map[string]ExtensionPrompt) []string {
+	keys := make([]string, 0, len(prompts))
+	for key := range prompts {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if prompts[a].Order != prompts[b].Order {
+			return prompts[a].Order < prompts[b].Order
+		}
+		return a < b
+	})
+	return keys
+}
+
 type depthInjection struct {
 	Depth   int
 	Order   int
@@ -135,6 +158,20 @@ type depthInjection struct {
 // BuildPrompt compiles SillyTavern character cards, presets, prompt order, World Info entries,
 // depth injections, and token-budgeted chat history into provider-neutral LLM messages.
 func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
+	if req.RawMode {
+		result := &PromptBuildResult{MaxContext: req.MaxContext, MaxTokens: req.MaxTokens, Messages: make([]llm.Message, 0, len(req.RawMessages)+1)}
+		if req.SystemPrompt != "" {
+			result.Messages = append(result.Messages, llm.Message{Role: "system", Content: req.SystemPrompt})
+		}
+		result.Messages = append(result.Messages, req.RawMessages...)
+		for _, msg := range result.Messages {
+			result.EstimatedTokens += estimateMessageTokens(msg)
+		}
+		return result
+	}
+	if req.ChatOverride != nil {
+		req.History = req.ChatOverride
+	}
 	maxContext := req.MaxContext
 	if maxContext <= 0 && req.Preset != nil && req.Preset.MaxContext > 0 {
 		maxContext = req.Preset.MaxContext
@@ -206,6 +243,49 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 		recentTexts = append(recentTexts, req.UserMessage)
 	}
 
+	var preHistory, inPrompt []llm.Message
+	var injections []depthInjection
+	var injSeq int
+	var scanTexts []string
+	for _, key := range orderedExtensionKeys(req.ExtensionPrompts) {
+		ep := req.ExtensionPrompts[key]
+		if ep.Position == ExtPromptNone || strings.TrimSpace(ep.Value) == "" {
+			continue
+		}
+		expanded := strings.TrimSpace(ExpandMacros(ep.Value, vars))
+		if expanded == "" {
+			continue
+		}
+		if ep.Scan {
+			scanTexts = append(scanTexts, expanded)
+		}
+		msg := llm.Message{Role: extensionPromptRole(ep.Role), Content: expanded}
+		switch ep.Position {
+		case ExtPromptBeforePrompt:
+			preHistory = append(preHistory, msg)
+		case ExtPromptInPrompt:
+			inPrompt = append(inPrompt, msg)
+		case ExtPromptInChat:
+			depth := ep.Depth
+			if depth < 0 {
+				depth = 4
+			}
+			injSeq++
+			injections = append(injections, depthInjection{
+				Depth: depth, Order: ep.Order, Seq: injSeq, Message: msg,
+			})
+		}
+	}
+	// ScanWorldInfo counts messages, so append scan text to the newest
+	// message without displacing chat history at any book or entry depth.
+	if len(scanTexts) > 0 {
+		if len(recentTexts) == 0 {
+			recentTexts = append(recentTexts, strings.Join(scanTexts, "\n"))
+		} else {
+			recentTexts[len(recentTexts)-1] += "\n" + strings.Join(scanTexts, "\n")
+		}
+	}
+
 	scanDepth := req.WorldScanDepth
 	if scanDepth <= 0 {
 		scanDepth = 4
@@ -219,7 +299,7 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 	}
 
 	var matchedWorlds []compat.WorldScanMatch
-	if len(req.Worlds) > 0 {
+	if !req.SkipWorldInfo && len(req.Worlds) > 0 {
 		matchedWorlds = compat.ScanWorldInfo(req.Worlds, recentTexts, compat.WorldScanOptions{
 			ScanDepth:       scanDepth,
 			TokenBudget:     wiBudget,
@@ -238,8 +318,6 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 		wiANBotParts  []string
 		wiEMTopParts  []string
 		wiEMBotParts  []string
-		injections    []depthInjection
-		injSeq        int
 	)
 
 	for _, match := range matchedWorlds {
@@ -351,7 +429,6 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 	orderList := resolvePromptOrder(req.Preset)
 
 	var (
-		preHistory  []llm.Message
 		postHistory []llm.Message
 		seenHistory bool
 	)
@@ -480,6 +557,8 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 			}
 		}
 	}
+
+	preHistory = append(preHistory, inPrompt...)
 
 	// Build candidate chat history messages.
 	historyMsgs := make([]llm.Message, 0, len(req.History)+1)
@@ -716,7 +795,11 @@ func worldInfoRole(role *int) string {
 	if role == nil {
 		return "system"
 	}
-	switch *role {
+	return extensionPromptRole(*role)
+}
+
+func extensionPromptRole(role int) string {
+	switch role {
 	case 1:
 		return "user"
 	case 2:

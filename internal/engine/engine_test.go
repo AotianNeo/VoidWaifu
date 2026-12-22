@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -165,6 +166,14 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":120,"output_toke
 		t.Fatalf("output-last-message mismatch: %q (%v)", string(lastBytes), err)
 	}
 
+	raw, err := eng.RunTurn(context.Background(), ExecOptions{
+		RawMode: true, RawMessages: []llm.Message{{Role: "user", Content: "isolated"}},
+		Character: "Seraphina.png", ChatFile: res.ChatFile, Provider: "codex",
+	}, nil)
+	if err != nil || raw.Saved || raw.ChatFile != "" {
+		t.Fatalf("raw persisted: %+v %v", raw, err)
+	}
+
 	// Verify persisted .jsonl chat has greeting + user + assistant messages
 	loaded, err := store.Chats.GetChat("Seraphina.png", res.ChatFile)
 	if err != nil {
@@ -298,5 +307,194 @@ func TestResolveConnectionIsolatesDirectCLIProfilesFromPresetAndSettingsPollutio
 	_, _, m, _ = eng.ResolveConnection(ExecOptions{}, preset)
 	if m != "deepseek-flash" {
 		t.Fatalf("codex_model = %q, want deepseek-flash", m)
+	}
+}
+
+func TestExtensionPromptPlacement(t *testing.T) {
+	req := PromptBuildRequest{
+		Character:   &compat.CharacterCard{Name: "Ada", SystemPrompt: "main", Description: "bio"},
+		UserName:    "Lin",
+		History:     []compat.ChatMessage{{Mes: "one"}, {IsUser: true, Mes: "two"}, {Mes: "three"}},
+		UserMessage: "four",
+		ExtensionPrompts: map[string]ExtensionPrompt{
+			"before":       {Position: ExtPromptBeforePrompt, Role: 1, Value: "Hello {{char}}"},
+			"after":        {Position: ExtPromptInPrompt, Role: 2, Value: "Hi {{user}}"},
+			"disabled":     {Position: ExtPromptNone, Value: "ignore"},
+			"empty":        {Value: "  \t"},
+			"blankMacro":   {Value: "{{persona}}"},
+			"defaultDepth": {Position: ExtPromptInChat, Depth: -1, Value: "default"},
+			"mid":          {Position: ExtPromptInChat, Depth: 2, Role: 1, Value: "middle"},
+			"b":            {Position: ExtPromptInChat, Depth: 0, Role: 2, Value: "last"},
+			"a":            {Position: ExtPromptInChat, Depth: 0, Value: "second"},
+			"z":            {Position: ExtPromptInChat, Depth: 0, Order: -1, Value: "first"},
+		},
+	}
+	want := []llm.Message{
+		{Role: "user", Content: "Hello Ada"},
+		{Role: "system", Content: "main"},
+		{Role: "system", Content: "bio"},
+		{Role: "assistant", Content: "Hi Lin"},
+		{Role: "system", Content: "default"},
+		{Role: "assistant", Content: "one"},
+		{Role: "user", Content: "two"},
+		{Role: "user", Content: "middle"},
+		{Role: "assistant", Content: "three"},
+		{Role: "user", Content: "four"},
+		{Role: "system", Content: "first"},
+		{Role: "system", Content: "second"},
+		{Role: "assistant", Content: "last"},
+	}
+	for range 20 {
+		got := BuildPrompt(req).Messages
+		if len(got) != len(want) {
+			t.Fatalf("expected %d messages, got %+v", len(want), got)
+		}
+		for i, m := range want {
+			if got[i].Role != m.Role || got[i].Content != m.Content {
+				t.Fatalf("message %d: got %+v, want %+v", i, got[i], m)
+			}
+		}
+	}
+}
+
+func TestExtensionPromptWorldScan(t *testing.T) {
+	req := PromptBuildRequest{
+		UserName: "Lin", UserMessage: "hello", WorldScanDepth: 1,
+		Worlds: []*compat.WorldInfoBook{{Entries: []*compat.WorldInfoEntry{
+			{UID: 1, Key: []string{"signal-Lin"}, Content: "extension lore"},
+			{UID: 2, Key: []string{"hello"}, Content: "chat lore"},
+		}}},
+		ExtensionPrompts: map[string]ExtensionPrompt{
+			"other":    {Scan: true, Value: "unrelated"},
+			"disabled": {Position: ExtPromptNone, Scan: true, Value: "signal-Lin"},
+		},
+	}
+	for _, scan := range []bool{false, true} {
+		req.ExtensionPrompts["signal"] = ExtensionPrompt{Position: ExtPromptInChat, Scan: scan, Value: "signal-{{user}}"}
+		res := BuildPrompt(req)
+		found := map[string]bool{}
+		for _, m := range res.Messages {
+			found[m.Content] = true
+		}
+		for _, match := range res.MatchedWorlds {
+			found[match.Entry.Content] = true
+		}
+		if !found["chat lore"] || !found["signal-Lin"] || found["extension lore"] != scan {
+			t.Fatalf("scan=%v: unexpected messages %+v", scan, res.Messages)
+		}
+	}
+}
+
+func TestExtensionPromptBudget(t *testing.T) {
+	req := PromptBuildRequest{
+		Character: &compat.CharacterCard{SystemPrompt: "main"},
+		History:   []compat.ChatMessage{{Mes: "old"}}, UserMessage: "new", MaxTokens: 10,
+	}
+	baseline := BuildPrompt(req)
+	req.MaxContext = baseline.EstimatedTokens + req.MaxTokens
+	for _, pos := range []int{ExtPromptBeforePrompt, ExtPromptInPrompt, ExtPromptInChat} {
+		req.ExtensionPrompts = map[string]ExtensionPrompt{"extra": {Position: pos, Value: "more"}}
+		res := BuildPrompt(req)
+		// Each four-character extension costs the same as the dropped message.
+		if res.DroppedHistory != 1 || res.HistoryIncluded != 1 || res.EstimatedTokens != baseline.EstimatedTokens {
+			t.Fatalf("position %d: unexpected budget %+v", pos, res)
+		}
+	}
+}
+
+func TestExtensionPromptForTurn(t *testing.T) {
+	eng, _ := setupTestEngine(t)
+	var opts ExecOptions
+	if err := json.Unmarshal([]byte(`{"character":"Seraphina.png","prompt":"hello","extension_prompts":{"test":{"position":2,"role":2,"value":"turn extension"}}}`), &opts); err != nil {
+		t.Fatal(err)
+	}
+	res, _, _, _, err := eng.BuildPromptForTurn(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Messages) == 0 || res.Messages[0].Content != "turn extension" || res.Messages[0].Role != "assistant" {
+		t.Fatalf("missing extension in turn: %+v", res.Messages)
+	}
+}
+
+func TestChatOverrideForTurn(t *testing.T) {
+	eng, store := setupTestEngine(t)
+	chat, err := store.Chats.CreateChat("Seraphina.png", "User", "Seraphina", "disk-only-history", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		history        []compat.ChatMessage
+		disk, override bool
+	}{
+		{nil, true, false}, {[]compat.ChatMessage{}, false, false}, {[]compat.ChatMessage{{Mes: "prompt-only-history"}}, false, true},
+	} {
+		built, _, _, real, err := eng.BuildPromptForTurn(ExecOptions{Character: "Seraphina.png", ChatFile: chat.FileName, Prompt: "incoming", ChatOverride: tc.history})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(built.Messages)
+		if err != nil || strings.Contains(string(raw), "disk-only-history") != tc.disk || strings.Contains(string(raw), "prompt-only-history") != tc.override || !strings.Contains(string(raw), "incoming") {
+			t.Fatal(string(raw))
+		}
+		if real.Messages[0].Mes != "disk-only-history" {
+			t.Fatal(real.Messages)
+		}
+	}
+	loaded, err := store.Chats.GetChat("Seraphina.png", chat.FileName)
+	if err != nil || loaded.FileSize != chat.FileSize || loaded.TailHash != chat.TailHash {
+		t.Fatalf("changed chat: %+v %v", loaded, err)
+	}
+}
+
+func TestSkipWorldInfo(t *testing.T) {
+	eng, store := setupTestEngine(t)
+	book := func(name string) *compat.WorldInfoBook {
+		return &compat.WorldInfoBook{Name: name, Entries: []*compat.WorldInfoEntry{{Constant: true, Content: "LORE_" + name}}}
+	}
+	for _, name := range []string{"linked", "global", "explicit"} {
+		if err := store.Worlds.Save(name, book(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Presets.SaveSettings(map[string]any{"world_info": map[string]any{"globalSelect": []string{"global"}}}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := store.Characters.Save(&compat.CharacterCard{Name: "Lore", CharacterBook: book("embedded"), Extensions: map[string]any{"world": "linked"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skip := range []bool{false, true} {
+		res, _, _, _, err := eng.BuildPromptForTurn(ExecOptions{Character: card.Avatar, Prompt: "hello", Worlds: []string{"explicit"}, SkipWorldInfo: skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, _ := json.Marshal(res.Messages)
+		for _, name := range []string{"embedded", "linked", "global", "explicit"} {
+			if strings.Contains(string(messages), "LORE_"+name) == skip {
+				t.Errorf("skip=%v unexpected %s content in %s", skip, name, messages)
+			}
+		}
+		if skip && len(res.MatchedWorlds) != 0 {
+			t.Fatal(res.MatchedWorlds)
+		}
+	}
+}
+
+func TestRawTurnExcludesChatContext(t *testing.T) {
+	eng, store := setupTestEngine(t)
+	chat, err := store.Chats.CreateChat("Seraphina.png", "User", "Seraphina", "disk-only-history", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []llm.Message{{Role: "system", Content: " rules "}, {Role: "user", Content: "Eldoria"}, {Role: "assistant", Content: "prefix "}}
+	opts := ExecOptions{RawMode: true, SystemPrompt: want[0].Content, RawMessages: want[1:], Character: "Seraphina.png", ChatFile: chat.FileName, Prompt: "ignored", Preset: "VoidWaifu-CN-Complex-Test", Worlds: []string{"Eldoria"}, MaxTokens: 123}
+	built, card, preset, loaded, err := eng.BuildPromptForTurn(opts)
+	if err != nil || loaded != nil || preset != nil || card.Name != "" || !reflect.DeepEqual(built.Messages, want) || built.MaxTokens != 123 || len(built.MatchedWorlds) != 0 {
+		t.Fatalf("raw context: %+v %v", built, err)
+	}
+	opts.Character = "absent.png"
+	if _, _, _, _, err := eng.BuildPromptForTurn(opts); err != nil {
+		t.Fatal(err)
 	}
 }

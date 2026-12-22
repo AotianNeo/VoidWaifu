@@ -138,6 +138,9 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 		return nil, err
 	}
 
+	if req.ResponseToolName != "" {
+		req.Sandbox = "read-only"
+	}
 	sandbox, err := normalizeSandbox(req.Sandbox)
 	if err != nil {
 		return nil, err
@@ -190,7 +193,8 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 
 	childEnv := buildChildEnv(envOverrides)
 	workDir := strings.TrimSpace(req.WorkDir)
-	promptText := formatMessagesForCLI(req.Messages, sandbox)
+	req.Sandbox = sandbox
+	promptText := formatMessagesForCLI(req)
 
 	switch engine {
 	case "codex":
@@ -231,9 +235,12 @@ func buildChildEnv(overrides map[string]string) []string {
 	return out
 }
 
-func formatMessagesForCLI(messages []Message, sandbox string) string {
+func formatMessagesForCLI(req GenerateRequest) string {
+	messages, sandbox := req.Messages, req.Sandbox
 	var b strings.Builder
-	if sandbox == "read-only" {
+	if req.ResponseToolName != "" {
+		fmt.Fprintf(&b, "Reply directly as the assistant. Do not use shell or file tools or try to invoke %s via shell.\n\n", req.ResponseToolName)
+	} else if sandbox == "read-only" {
 		b.WriteString("You are acting as the assistant in the conversation below.\n")
 		b.WriteString("Reply directly in-character as the assistant. Do NOT modify files or run shell commands. Output only the assistant's reply text without role prefixes.\n\n")
 	} else {
@@ -244,7 +251,7 @@ func formatMessagesForCLI(messages []Message, sandbox string) string {
 	// Group leading system blocks (main prompt, World Info, character sheet) before the transcript.
 	idx := 0
 	var sysBlocks []string
-	for idx < len(messages) && strings.EqualFold(strings.TrimSpace(messages[idx].Role), "system") {
+	for idx < len(messages) && (strings.EqualFold(strings.TrimSpace(messages[idx].Role), "system") || strings.EqualFold(strings.TrimSpace(messages[idx].Role), "developer")) {
 		c := strings.TrimSpace(messages[idx].Content)
 		if c != "" {
 			sysBlocks = append(sysBlocks, c)
@@ -261,15 +268,51 @@ func formatMessagesForCLI(messages []Message, sandbox string) string {
 		}
 	}
 
+	if len(req.Tools) > 0 && req.ResponseToolName == "" && req.ToolChoice != "none" {
+		b.WriteString("=== Declared Tools ===\n")
+		for _, t := range req.Tools {
+			fmt.Fprintf(&b, "%s: %s\n", t.Function.Name, t.Function.Description)
+			if t.Function.Parameters != nil {
+				params, _ := json.Marshal(t.Function.Parameters)
+				fmt.Fprintf(&b, "parameters: %s\n", params)
+			}
+		}
+		if req.ToolChoice == nil || req.ToolChoice == "" || req.ToolChoice == "auto" {
+			b.WriteString(`Answer in plain text or, if appropriate, return only {"name":"<declared_fn>","arguments":{...}} matching the function schema.` + "\n")
+		}
+		if req.ToolChoice != nil {
+			choice, _ := json.Marshal(req.ToolChoice)
+			fmt.Fprintf(&b, "tool_choice: %s\n", choice)
+			if req.ToolChoice == "required" {
+				b.WriteString(`You MUST call one declared function. Return only {"name":"<declared_fn>","arguments":{...}} with arguments matching its schema.` + "\n")
+			} else if _, named := req.ToolChoice.(map[string]any); named {
+				b.WriteString(`Return only {"name":"tool_name","arguments":{...}} with arguments matching the requested tool schema.` + "\n")
+			}
+		}
+	}
+	names := map[string]string{}
 	b.WriteString("=== Conversation Transcript ===\n")
 	for ; idx < len(messages); idx++ {
 		m := messages[idx]
 		content := strings.TrimSpace(m.Content)
-		if content == "" {
+		if content == "" && len(m.ToolCalls) == 0 && m.Role != "tool" && m.Role != "function" {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(m.Role)) {
-		case "system":
+		case "tool", "function":
+			name := m.Name
+			if name == "" {
+				name = names[m.ToolCallID]
+			}
+			label := "Tool Result"
+			if name != "" {
+				label += ": " + name
+			}
+			if m.ToolCallID != "" {
+				label += " (" + m.ToolCallID + ")"
+			}
+			fmt.Fprintf(&b, "[%s]\n", label)
+		case "system", "developer":
 			b.WriteString("[System]\n")
 		case "assistant", "model":
 			b.WriteString("[Assistant]\n")
@@ -277,10 +320,21 @@ func formatMessagesForCLI(messages []Message, sandbox string) string {
 			b.WriteString("[User]\n")
 		}
 		b.WriteString(content)
+		for i, c := range m.ToolCalls {
+			names[c.ID] = c.Function.Name
+			if content != "" || i > 0 {
+				b.WriteByte('\n')
+			}
+			fmt.Fprintf(&b, "[Tool Call: %s(%s)]", c.Function.Name, c.Function.Arguments)
+		}
 		b.WriteString("\n\n")
 	}
 
 	b.WriteString("=== Next Reply ===\n")
+	if req.ResponseToolName != "" {
+		fmt.Fprintf(&b, "The host automatically packages your reply into the %s tool's %s argument. Follow all system instructions, formatting and encoding rules above. Output ONLY raw content for %s without JSON wrapping or markdown fences.", req.ResponseToolName, req.ResponseToolField, req.ResponseToolField)
+		return b.String()
+	}
 	b.WriteString("Respond now as [Assistant] (do not include the \"[Assistant]\" label):")
 	return b.String()
 }

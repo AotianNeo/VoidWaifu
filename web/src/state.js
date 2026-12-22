@@ -8,7 +8,7 @@ import { t } from './i18n.js';
 const listeners = new Map();
 
 export const store = {
-  view: 'chat', // 'chat' | 'rooms' | 'characters' | 'worldinfo' | 'presets' | 'sync' | 'pocketagent'
+  view: 'chat', // 'chat' | 'rooms' | 'characters' | 'worldinfo' | 'presets' | 'sync' | 'pocketagent' | 'extensions'
   mobileDrawerOpen: false,
 
   health: { ok: false, status: 'connecting', version: '' },
@@ -45,6 +45,10 @@ export const store = {
   activePresetData: null,
 
   syncStatus: null,
+  extensionsEnabled: true,
+  extensions: [],
+  extensionsDirs: { local: '', global: '' },
+  serverPlugins: { status: null, discovered: [] },
   pocketAgentStatus: null,
 
   agentDrawerOpen: false,
@@ -52,6 +56,7 @@ export const store = {
   agentHistory: [],
 
   streaming: false,
+  generationEpoch: 0,
   abortController: null,
   enterToSend: true,
 };

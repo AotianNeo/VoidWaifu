@@ -90,6 +90,10 @@ export function getSettings() {
   return request('/api/v1/settings');
 }
 
+export function saveSTSettings(snapshot) {
+  return request('/api/settings/save', { method: 'POST', body: snapshot });
+}
+
 export function patchSettings(patch) {
   return request('/api/v1/settings', { method: 'POST', body: patch });
 }
@@ -180,6 +184,12 @@ export function createChat(character, userName) {
   return request('/api/v1/chats/create', {
     method: 'POST',
     body: { character, user_name: userName },
+  });
+}
+
+export function saveChatMetadata(character, file_name, chat_metadata) {
+  return request('/api/v1/chats/metadata', {
+    method: 'POST', body: { character, file_name, chat_metadata },
   });
 }
 
@@ -298,8 +308,9 @@ export function listModels(payload) {
   });
 }
 
-export function previewPrompt(payload) {
+export function previewPrompt(payload, signal) {
   return request('/api/v1/prompt/preview', {
+    signal,
     method: 'POST',
     body: payload || {},
   });
@@ -316,10 +327,11 @@ export function previewPrompt(payload) {
  * @returns {Promise<void>}
  */
 async function streamSSE(path, payload, onEvent, signal, errPrefix = 'Streaming request failed') {
-  const res = await fetch(path, {
+  const res = await window.fetch(path, {
     method: 'POST',
     headers: {
       ...CLIENT_HEADER,
+      'X-CSRF-Token': 'voidwaifu-compat',
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
@@ -333,7 +345,7 @@ async function streamSSE(path, payload, onEvent, signal, errPrefix = 'Streaming 
     try {
       const errData = await res.json();
       if (errData && (errData.error || errData.message)) {
-        errMsg = String(errData.error || errData.message);
+        errMsg = String(errData.error?.message || errData.error || errData.message);
       }
     } catch {
       // ignore parse failure
@@ -341,6 +353,10 @@ async function streamSSE(path, payload, onEvent, signal, errPrefix = 'Streaming 
     throw new ApiError(errMsg, res.status);
   }
 
+  if (res.headers.get('content-type')?.includes('application/json')) {
+    onEvent(await res.json());
+    return;
+  }
   if (!res.body) {
     throw new ApiError('Empty streaming response body', 500);
   }
@@ -363,16 +379,16 @@ async function streamSSE(path, payload, onEvent, signal, errPrefix = 'Streaming 
 
     if (!rawData || rawData === '[DONE]') return;
 
+    let parsed;
     try {
-      const parsed = JSON.parse(rawData);
-      if (parsed && typeof parsed === 'object') {
-        if (!parsed.type && evName) {
-          parsed.type = evName;
-        }
-        onEvent(parsed);
-      }
+      parsed = JSON.parse(rawData);
     } catch {
       onEvent({ type: evName || 'message', data: { raw: rawData } });
+      return;
+    }
+    if (parsed && typeof parsed === 'object') {
+      if (!parsed.type && evName) parsed.type = evName;
+      onEvent(parsed);
     }
   };
 
@@ -690,4 +706,74 @@ export function dismissMigration() {
     method: 'POST',
     body: {},
   });
+}
+
+// Browser extensions and server plugins
+
+export function listExtensions() {
+  return request('/api/v1/extensions');
+}
+
+export function installExtension({ url, global = false, branch = '' }) {
+  return request('/api/v1/extensions/install', { method: 'POST', body: { url, global, branch } });
+}
+
+export function updateExtension({ extensionName, global = false }) {
+  return request('/api/v1/extensions/update', { method: 'POST', body: { extensionName, global } });
+}
+
+export function getExtensionVersion({ extensionName, global = false }) {
+  return request('/api/v1/extensions/version', { method: 'POST', body: { extensionName, global } });
+}
+
+export function listExtensionBranches({ extensionName, global = false }) {
+  return request('/api/v1/extensions/branches', { method: 'POST', body: { extensionName, global } });
+}
+
+export function switchExtensionBranch({ extensionName, branch, global = false }) {
+  return request('/api/v1/extensions/switch', { method: 'POST', body: { extensionName, branch, global } });
+}
+
+export function moveExtension({ extensionName, source, destination }) {
+  return request('/api/v1/extensions/move', { method: 'POST', body: { extensionName, source, destination } });
+}
+
+export function deleteExtension({ extensionName, global = false }) {
+  return request('/api/v1/extensions/delete', { method: 'POST', body: { extensionName, global } });
+}
+
+export function getServerPluginsStatus() {
+  return request('/api/v1/server-plugins/status');
+}
+
+export function toggleServerPlugins(enabled) {
+  return request('/api/v1/server-plugins/toggle', { method: 'POST', body: { enabled: Boolean(enabled) } });
+}
+
+export function reloadServerPlugins() {
+  return request('/api/v1/server-plugins/reload', { method: 'POST', body: {} });
+}
+
+
+export function completionConnection(conn) {
+  const sources = {
+    anthropic: 'claude', google: 'makersuite', custom: 'custom', openai: 'openai',
+    openrouter: 'openrouter', deepseek: 'deepseek', codex: 'openai',
+    'claude-cli': 'claude', 'agy-cli': 'makersuite', 'grok-cli': 'xai',
+  };
+  return {
+    model: conn.model || '', stream: true,
+    chat_completion_source: sources[conn.provider] || 'custom',
+    custom_url: conn.baseUrl || '',
+    voidwaifu_provider: conn.provider, voidwaifu_base_url: conn.baseUrl || '',
+    voidwaifu_sandbox: conn.sandbox || '', voidwaifu_work_dir: conn.workDir || undefined,
+    voidwaifu_reasoning_effort: conn.reasoningEffort || undefined,
+  };
+}
+
+export function streamOpenAIChatCompletion(generateData, onChunk, signal) {
+  return streamSSE('/api/backends/chat-completions/generate', generateData, parsed => {
+    if (parsed.error) throw new ApiError(parsed.error.message || String(parsed.error), 502, parsed);
+    onChunk(parsed);
+  }, signal, 'Chat completion failed');
 }

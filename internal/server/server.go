@@ -32,6 +32,7 @@ import (
 	"voidwaifu/internal/llm"
 	"voidwaifu/internal/multiagent"
 	"voidwaifu/internal/pocketagent"
+	"voidwaifu/internal/stplugins"
 	syncpkg "voidwaifu/internal/sync"
 	"voidwaifu/web"
 )
@@ -52,6 +53,8 @@ type Options struct {
 	Rooms           *multiagent.Orchestrator
 	Sync            *syncpkg.Manager
 	PocketAgent     *pocketagent.Manager
+	Extensions      *stplugins.ExtensionManager
+	ServerPlugins   *stplugins.ServerPluginManager
 	DevWebDir       string
 	OpenBrowserFunc func(targetURL, browserApp string) error
 }
@@ -73,9 +76,11 @@ type Server struct {
 	engine      *engine.Engine
 	llmClient   *llm.Client
 	rooms       *multiagent.Orchestrator
-	syncMgr     *syncpkg.Manager
-	paMgr       *pocketagent.Manager
-	eventBus        *agent.EventBus
+	syncMgr       *syncpkg.Manager
+	paMgr         *pocketagent.Manager
+	extMgr        *stplugins.ExtensionManager
+	serverPlugins *stplugins.ServerPluginManager
+	eventBus      *agent.EventBus
 	agentCtrl       *agent.Controller
 	devWebDir       string
 	openBrowserFunc func(targetURL, browserApp string) error
@@ -117,6 +122,34 @@ func New(opts Options) *Server {
 		paMgr = pocketagent.NewManager(cfg.DataRoot, exePath)
 	}
 
+	extMgr := opts.Extensions
+	if extMgr == nil {
+		localExtDir := filepath.Join(cfg.DataRoot, compat.DefaultUserHandle, "extensions")
+		if opts.Store != nil && opts.Store.Dirs != nil && opts.Store.Dirs.Extensions != "" {
+			localExtDir = opts.Store.Dirs.Extensions
+		}
+		globalExtDir := filepath.Join(cfg.DataRoot, "extensions")
+		extMgr = stplugins.NewExtensionManager(localExtDir, globalExtDir)
+	}
+
+	serverPlugins := opts.ServerPlugins
+	if serverPlugins == nil {
+		dirs := []string{}
+		if pDir := strings.TrimSpace(cfg.ServerPluginsDir); pDir != "" {
+			if !filepath.IsAbs(pDir) {
+				if abs, err := filepath.Abs(pDir); err == nil {
+					pDir = abs
+				}
+			}
+			dirs = append(dirs, pDir)
+		}
+		dataPlugins := filepath.Join(cfg.DataRoot, "plugins")
+		if len(dirs) == 0 || dirs[0] != dataPlugins {
+			dirs = append(dirs, dataPlugins)
+		}
+		serverPlugins = stplugins.NewServerPluginManager(dirs, cfg.EnableServerPlugins)
+	}
+
 	eventBus := agent.NewEventBus()
 
 	s := &Server{
@@ -127,6 +160,8 @@ func New(opts Options) *Server {
 		rooms:           rooms,
 		syncMgr:         syncMgr,
 		paMgr:           paMgr,
+		extMgr:          extMgr,
+		serverPlugins:   serverPlugins,
 		eventBus:        eventBus,
 		devWebDir:       strings.TrimSpace(opts.DevWebDir),
 		openBrowserFunc: opts.OpenBrowserFunc,
@@ -153,7 +188,11 @@ func New(opts Options) *Server {
 
 	optionsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions {
-			w.Header().Set("Allow", allowedMethods)
+			if strings.HasPrefix(r.URL.Path, "/api/plugins/") {
+				w.Header().Set("Allow", pluginAllowedMethods)
+			} else {
+				w.Header().Set("Allow", allowedMethods)
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -178,6 +217,16 @@ func New(opts Options) *Server {
 // Handler returns the composed http.Handler for direct use in servers or httptest.NewServer.
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// Close releases background sidecar resources (such as the optional Node.js server plugin host).
+func (s *Server) Close() error {
+	if s.serverPlugins != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		return s.serverPlugins.Stop(ctx)
+	}
+	return nil
 }
 
 // ListenAndServe binds the configured TCP address, prints the VoidWaifu startup banner,
@@ -230,6 +279,14 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 	fmt.Printf("  Ready in:   %s\n\n", startupDur)
 
+	if s.serverPlugins != nil && s.cfg.EnableServerPlugins {
+		go func() {
+			if err := s.serverPlugins.Start(ctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "  Server plugins sidecar warning: %v\n", err)
+			}
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		if serveErr := httpSrv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
@@ -265,6 +322,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
+		if s.serverPlugins != nil {
+			_ = s.serverPlugins.Stop(shutdownCtx)
+		}
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 			_ = httpSrv.Close()
 		}
@@ -331,9 +391,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/models", s.handleListLLMModels)
 	mux.HandleFunc("POST /api/v1/prompt/preview", s.handlePromptPreview)
 	mux.HandleFunc("POST /api/v1/generate", s.handleGenerate)
+	mux.HandleFunc("POST /api/v1/chat/generate", s.handleGenerate)
 
 	// Extended subsystems: CLI engine routing, Multi-Agent Rooms, Encrypted Cloud Sync, PocketAgent Bridge
 	s.registerExtensionRoutes(mux)
+
+	// SillyTavern Browser Extension & Server Plugin Compatibility Layer
+	s.registerSillyTavernCompatRoutes(mux)
 
 	// Catch unmatched POST /api/ paths cleanly with JSON 404
 	mux.HandleFunc("POST /api/", func(w http.ResponseWriter, r *http.Request) {
@@ -1630,7 +1694,7 @@ func (s *Server) initStaticCache() {
 func buildStaticAsset(embedPath string, data []byte) *staticAsset {
 	ct := contentTypeForPath(embedPath)
 	cacheCtrl := "public, max-age=3600"
-	if embedPath == "dist/index.html" || embedPath == "dist/app.css" || embedPath == "dist/app.js" || strings.HasPrefix(embedPath, "assets/locales/") {
+	if embedPath == "dist/index.html" || embedPath == "dist/app.css" || embedPath == "dist/app.js" || strings.HasPrefix(embedPath, "assets/locales/") || strings.HasPrefix(embedPath, "assets/st-shims/") {
 		cacheCtrl = "no-cache"
 	}
 

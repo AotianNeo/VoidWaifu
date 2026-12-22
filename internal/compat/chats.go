@@ -938,3 +938,42 @@ func rawJSONToString(raw json.RawMessage) string {
 	}
 	return string(trimmed)
 }
+
+// UpdateMetadata replaces only the header metadata under the same lock as AppendMessages.
+func (s *ChatStore) UpdateMetadata(character, file string, metadata map[string]json.RawMessage) (int64, string, error) {
+	full, _, err := s.chatFilePath(character, file)
+	if err != nil {
+		return 0, "", err
+	}
+	lock := s.fileLock(full)
+	lock.Lock()
+	defer lock.Unlock()
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return 0, "", err
+	}
+	line, body, found := bytes.Cut(data, []byte("\n"))
+	var header map[string]json.RawMessage
+	if json.Unmarshal(line, &header) != nil || header == nil || header["mes"] != nil {
+		return 0, "", errors.New("invalid chat header")
+	}
+	header["chat_metadata"], err = json.Marshal(metadata)
+	if err != nil {
+		return 0, "", err
+	}
+	out, err := json.Marshal(header)
+	if err != nil {
+		return 0, "", err
+	}
+	if found {
+		if bytes.HasSuffix(line, []byte("\r")) {
+			out = append(out, '\r')
+		}
+		out = append(out, '\n')
+		out = append(out, body...)
+	}
+	if err := WriteFileAtomic(full, out, 0644); err != nil {
+		return 0, "", err
+	}
+	return int64(len(out)), tailHashFromBytes(out), nil
+}

@@ -229,7 +229,7 @@ printf '%s\\n' '{"type":"result","subtype":"success","result":"CLAUDE_ARENA_REPL
       assert(bootCheck.hasOldAgentDrawerBtn === 0, 'Legacy floating AI Agent drawer button should be removed');
       assert(bootCheck.sandboxValue === 'danger-full-access', `Expected default danger-full-access, got ${bootCheck.sandboxValue}`);
       assert(bootCheck.workDirText.includes('workspace-app'), `Expected workspace-app dir pill, got ${bootCheck.workDirText}`);
-      assert(bootCheck.navCount === 7, `Expected 7 original nav tabs, got ${bootCheck.navCount}`);
+      assert(bootCheck.navCount === 8, `Expected 8 nav tabs (including Extensions), got ${bootCheck.navCount}`);
 
       // Send real chat message -> local CLI commands + <vw_actions> + live SSE sidebar refresh
       const composer = page.locator('.vw-composer-input').first();

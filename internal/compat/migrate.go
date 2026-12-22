@@ -16,12 +16,13 @@ const migrationStateFileName = ".voidwaifu-migration.json"
 
 // SillyTavernCandidate describes a detected local SillyTavern installation containing user data.
 type SillyTavernCandidate struct {
-	RootPath    string `json:"root_path"`              // Absolute path to the SillyTavern user data directory
-	InstallDir  string `json:"install_dir,omitempty"`  // Parent SillyTavern installation directory if identifiable
-	UserHandle  string `json:"user_handle"`            // Detected user handle (e.g. "default-user" or "legacy-public")
-	Layout      string `json:"layout"`                 // "v1.12+" or "legacy-public"
+	RootPath    string `json:"root_path"`             // Absolute path to the SillyTavern user data directory
+	InstallDir  string `json:"install_dir,omitempty"` // Parent SillyTavern installation directory if identifiable
+	UserHandle  string `json:"user_handle"`           // Detected user handle (e.g. "default-user" or "legacy-public")
+	Layout      string `json:"layout"`                // "v1.12+" or "legacy-public"
 	Characters  int    `json:"characters"`
 	Chats       int    `json:"chats"`
+	Extensions  int    `json:"extensions"`
 	Worlds      int    `json:"worlds"`
 	Presets     int    `json:"presets"`
 	Groups      int    `json:"groups"`
@@ -31,7 +32,7 @@ type SillyTavernCandidate struct {
 
 // TotalItems returns the total count of migratable resource files discovered in the candidate.
 func (c SillyTavernCandidate) TotalItems() int {
-	n := c.Characters + c.Chats + c.Worlds + c.Presets + c.Groups
+	n := c.Characters + c.Chats + c.Worlds + c.Presets + c.Groups + c.Extensions
 	if c.HasSettings {
 		n++
 	}
@@ -53,6 +54,7 @@ type ImportResult struct {
 	TargetPath  string `json:"target_path"`
 	Characters  int    `json:"characters"`
 	Chats       int    `json:"chats"`
+	Extensions  int    `json:"extensions"`
 	Worlds      int    `json:"worlds"`
 	Presets     int    `json:"presets"`
 	Groups      int    `json:"groups"`
@@ -300,8 +302,8 @@ func ScanSillyTavernDirs(currentDataRoot string, extraPaths ...string) []SillyTa
 			}
 		}
 		// Prioritize candidates with the richest real user data (chats + characters + worlds + presets)
-		scoreI := candidates[i].Chats*3 + candidates[i].Characters*2 + candidates[i].Worlds + candidates[i].Presets + candidates[i].Groups
-		scoreJ := candidates[j].Chats*3 + candidates[j].Characters*2 + candidates[j].Worlds + candidates[j].Presets + candidates[j].Groups
+		scoreI := candidates[i].Chats*3 + candidates[i].Characters*2 + candidates[i].Worlds + candidates[i].Presets + candidates[i].Groups + candidates[i].Extensions
+		scoreJ := candidates[j].Chats*3 + candidates[j].Characters*2 + candidates[j].Worlds + candidates[j].Presets + candidates[j].Groups + candidates[j].Extensions
 		if scoreI != scoreJ {
 			return scoreI > scoreJ
 		}
@@ -497,7 +499,18 @@ func ImportSillyTavernData(srcPath, dstDataRoot, targetHandle string, opts Impor
 		}
 	}
 
-	res.TotalCopied = res.Characters + res.Chats + res.Worlds + res.Presets + res.Groups + res.GroupChats
+	for _, src := range extensionFolders(cand.RootPath) {
+		dst := filepath.Join(dstDirs.Extensions, filepath.Base(src))
+		if _, err := os.Lstat(dst); err == nil && !opts.Overwrite {
+			res.Skipped++
+			continue
+		}
+		if err := copyExtension(src, dst); err != nil {
+			return nil, fmt.Errorf("import extension %s: %w", src, err)
+		}
+		res.Extensions++
+	}
+	res.TotalCopied = res.Characters + res.Chats + res.Worlds + res.Presets + res.Groups + res.GroupChats + res.Extensions
 	if res.Settings {
 		res.TotalCopied++
 	}
@@ -558,15 +571,18 @@ func inspectUserDataDir(userDir, installDir, handle, layout string) (SillyTavern
 		Layout:      layout,
 		Characters:  countDirFiles(filepath.Join(userDir, "characters"), ".png"),
 		Chats:       countNestedFiles(filepath.Join(userDir, "chats"), ".jsonl"),
+		Extensions:  len(localExtensionFolders(userDir)),
 		Worlds:      countDirFiles(filepath.Join(userDir, "worlds"), ".json"),
 		Presets:     countDirFiles(filepath.Join(userDir, "OpenAI Settings"), ".json"),
 		Groups:      countDirFiles(filepath.Join(userDir, "groups"), ".json"),
 		HasSettings: fileExists(filepath.Join(userDir, "settings.json")),
-		HasSecrets:  fileExists(filepath.Join(userDir, "secrets.json")) || (installDir != "" && fileExists(filepath.Join(installDir, "secrets.json"))),
+		HasSecrets:  fileExists(filepath.Join(userDir, "secrets.json")),
 	}
 	if cand.TotalItems() == 0 {
 		return cand, false
 	}
+	cand.Extensions = len(extensionFolders(userDir))
+	cand.HasSecrets = cand.HasSecrets || (installDir != "" && fileExists(filepath.Join(installDir, "secrets.json")))
 	return cand, true
 }
 
@@ -583,7 +599,7 @@ func looksLikeUserDataDir(dir string) bool {
 	if fileExists(filepath.Join(dir, "settings.json")) {
 		markers++
 	}
-	return markers >= 2
+	return markers >= 2 || (markers > 0 && filepath.Base(filepath.Dir(dir)) == "data") || len(localExtensionFolders(dir)) > 0
 }
 
 func copyMatchingDirFiles(srcDir, dstDir, ext string, overwrite bool, perm os.FileMode) (copied int, skipped int, err error) {
@@ -727,4 +743,99 @@ func isEmptyJSONFile(p string) bool {
 	}
 	t := strings.TrimSpace(string(raw))
 	return t == "" || t == "{}" || t == "null"
+}
+
+func localExtensionFolders(user string) []string {
+	root := filepath.Join(user, "extensions")
+	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
+		return nil
+	}
+	return mergeExtensions(extensionChildren(root), extensionChildren(filepath.Join(root, "third-party")))
+}
+
+func globalExtensionFolders(user string) []string {
+	data := filepath.Dir(user)
+	root := filepath.Dir(data)
+	if filepath.Base(user) == "public" && filepath.Base(data) != "data" {
+		root = data
+	} else if filepath.Base(data) != "data" {
+		return nil
+	}
+	global := filepath.Join(root, "public", "scripts", "extensions", "third-party")
+	if !IsPathUnderParent(canonicalPath(root), canonicalPath(global)) {
+		return nil
+	}
+	return extensionChildren(global)
+}
+
+func extensionFolders(user string) []string {
+	return mergeExtensions(localExtensionFolders(user), globalExtensionFolders(user))
+}
+
+func mergeExtensions(local, shared []string) []string {
+	seen := make(map[string]bool)
+	for _, dir := range local {
+		seen[filepath.Base(dir)] = true
+	}
+	for _, dir := range shared {
+		if !seen[filepath.Base(dir)] {
+			local = append(local, dir)
+		}
+	}
+	return local
+}
+
+func extensionChildren(root string) []string {
+	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
+		return nil
+	}
+	entries, _ := os.ReadDir(root)
+	var folders []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		if st, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil && st.Mode().IsRegular() {
+			folders = append(folders, dir)
+		}
+	}
+	return folders
+}
+
+func copyExtension(src, dst string) error {
+	parent := filepath.Dir(dst)
+	st, err := os.Lstat(parent)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || IsPathUnderParent(canonicalPath(src), canonicalPath(parent)) {
+		return errors.New("unsafe extension destination")
+	}
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			if err := os.Mkdir(target, 0755); err != nil {
+				if info, e := os.Lstat(target); e != nil || !info.IsDir() {
+					return err
+				}
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return copyFileAtomic(path, target, info.Mode().Perm())
+	})
 }

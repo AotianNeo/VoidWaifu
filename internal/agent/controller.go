@@ -609,7 +609,7 @@ func normalizeInProcessBody(actPath string, body any) any {
 	if qIdx := strings.IndexByte(lower, '?'); qIdx >= 0 {
 		lower = lower[:qIdx]
 	}
-	isStreamable := lower == "/api/v1/generate" ||
+	isStreamable := lower == "/api/v1/generate" || lower == "/api/v1/chat/generate" ||
 		lower == "/api/v1/agent/run" ||
 		(strings.HasPrefix(lower, "/api/v1/rooms/") && strings.HasSuffix(lower, "/run"))
 	if !isStreamable {

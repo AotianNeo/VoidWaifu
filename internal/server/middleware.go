@@ -21,8 +21,16 @@ import (
 )
 
 const (
-	cspHeaderValue = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
-	allowedMethods = "GET, POST, HEAD, OPTIONS"
+	// Tavern Helper loads these scripts in its panel and userscript frames.
+	cspHeaderValue = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: " +
+		"https://testingcf.jsdelivr.net/npm/vue/dist/vue.runtime.global.prod.min.js " +
+		"https://testingcf.jsdelivr.net/npm/vue-router/dist/vue-router.global.prod.min.js " +
+		"https://testingcf.jsdelivr.net/gh/N0VI028/JS-Slash-Runner/src/iframe/node_modules/log.js; " +
+		"frame-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; " +
+		"connect-src 'self' http: https: ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+	allowedMethods       = "GET, POST, HEAD, OPTIONS"
+	pluginAllowedMethods = "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"
 )
 
 var (
@@ -52,8 +60,19 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodGet, http.MethodPost, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)
-		default:
+		case http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if strings.HasPrefix(r.URL.Path, "/api/plugins/") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			h.Set("Allow", allowedMethods)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		default:
+			if strings.HasPrefix(r.URL.Path, "/api/plugins/") {
+				h.Set("Allow", pluginAllowedMethods)
+			} else {
+				h.Set("Allow", allowedMethods)
+			}
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	})
@@ -153,12 +172,13 @@ func BasicAuth(cfg *config.Config) func(http.Handler) http.Handler {
 	}
 }
 
-// CSRFGuard protects POST /api/v1/* endpoints against cross-origin browser requests.
+// CSRFGuard protects mutating /api/* endpoints against cross-origin browser requests.
 // Accepts requests that either provide X-VoidWaifu-Client: 1 or have a same-host Origin/Referer
 // (or empty Origin/Referer for non-browser CLI clients, unless Sec-Fetch-Site is cross-site).
 func CSRFGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+		if isMutating && strings.HasPrefix(r.URL.Path, "/api/") {
 			if r.Header.Get("X-VoidWaifu-Client") != "1" {
 				origin := strings.TrimSpace(r.Header.Get("Origin"))
 				referer := strings.TrimSpace(r.Header.Get("Referer"))
@@ -319,7 +339,7 @@ func shouldSkipCompressionPath(r *http.Request) bool {
 		return true
 	}
 	p := strings.ToLower(r.URL.Path)
-	if p == "/api/v1/generate" || p == "/api/v1/agent/run" || p == "/api/v1/events" ||
+	if p == "/api/backends/chat-completions/generate" || p == "/api/v1/chat/completions" || p == "/api/v1/generate" || p == "/api/v1/chat/generate" || p == "/api/v1/agent/run" || p == "/api/v1/events" ||
 		(strings.HasPrefix(p, "/api/v1/rooms/") && strings.HasSuffix(p, "/run")) {
 		return true
 	}

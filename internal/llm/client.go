@@ -11,30 +11,55 @@ import (
 
 // Message represents a single chat message in provider-neutral form.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Name    string `json:"name,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	Name       string     `json:"name,omitempty"`
+}
+
+type ToolCall struct {
+	ID       string           `json:"id,omitempty"`
+	Type     string           `json:"type"`
+	Function ToolFunctionCall `json:"function"`
+}
+type ToolFunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+type ToolDefinition struct {
+	Type     string          `json:"type"`
+	Function ToolFunctionDef `json:"function"`
+}
+type ToolFunctionDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
 }
 
 // GenerateRequest configures a CLI-routed LLM completion call.
 type GenerateRequest struct {
-	Provider         string            `json:"provider"`
-	BaseURL          string            `json:"base_url,omitempty"`
-	APIKey           string            `json:"-"`
-	Model            string            `json:"model"`
-	Messages         []Message         `json:"messages"`
-	Temperature      *float64          `json:"temperature,omitempty"`
-	TopP             *float64          `json:"top_p,omitempty"`
-	MaxTokens        int               `json:"max_tokens,omitempty"`
-	FrequencyPenalty *float64          `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64          `json:"presence_penalty,omitempty"`
-	Stop             []string          `json:"stop,omitempty"`
-	Stream           bool              `json:"stream"`
-	Transport        string            `json:"transport,omitempty"`
-	Sandbox          string            `json:"sandbox,omitempty"`
-	WorkDir          string            `json:"work_dir,omitempty"`
-	ReasoningEffort  string            `json:"reasoning_effort,omitempty"`
-	ExtraHeaders     map[string]string `json:"extra_headers,omitempty"`
+	Tools             []ToolDefinition  `json:"tools,omitempty"`
+	ToolChoice        any               `json:"tool_choice,omitempty"`
+	ResponseToolName  string            `json:"-"`
+	ResponseToolField string            `json:"-"`
+	Provider          string            `json:"provider"`
+	BaseURL           string            `json:"base_url,omitempty"`
+	APIKey            string            `json:"-"`
+	Model             string            `json:"model"`
+	Messages          []Message         `json:"messages"`
+	Temperature       *float64          `json:"temperature,omitempty"`
+	TopP              *float64          `json:"top_p,omitempty"`
+	MaxTokens         int               `json:"max_tokens,omitempty"`
+	FrequencyPenalty  *float64          `json:"frequency_penalty,omitempty"`
+	PresencePenalty   *float64          `json:"presence_penalty,omitempty"`
+	Stop              []string          `json:"stop,omitempty"`
+	Stream            bool              `json:"stream"`
+	Transport         string            `json:"transport,omitempty"`
+	Sandbox           string            `json:"sandbox,omitempty"`
+	WorkDir           string            `json:"work_dir,omitempty"`
+	ReasoningEffort   string            `json:"reasoning_effort,omitempty"`
+	ExtraHeaders      map[string]string `json:"extra_headers,omitempty"`
 }
 
 // Usage reports token accounting returned by a CLI execution engine.

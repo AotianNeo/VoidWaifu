@@ -12,26 +12,30 @@ import (
 
 // Config holds the runtime configuration for VoidWaifu, compatible with existing SillyTavern config.yaml files.
 type Config struct {
-	DataRoot             string
-	ConfigPath           string
-	Port                 int
-	Host                 string
-	Listen               bool
-	WhitelistMode        bool
-	Whitelist            []string
-	BasicAuthMode        bool
-	BasicAuthUser        BasicAuthUser
-	EnableUserAccounts   bool
-	EnableCORSProxy             bool
-	BrowserLaunchEnabled        bool
-	BrowserLaunchBrowser        string
-	BrowserLaunchHostname       string
-	BrowserLaunchPort           int
-	BrowserLaunchAvoidLocalhost bool
-	RequestProxyEnabled         bool
-	RequestProxyURL             string
-	AllowKeysExposure           bool
-	Raw                         map[string]any
+	ExtensionsEnabled             bool
+	EnableServerPlugins           bool
+	EnableServerPluginsAutoUpdate bool
+	ServerPluginsDir              string
+	DataRoot                      string
+	ConfigPath                    string
+	Port                          int
+	Host                          string
+	Listen                        bool
+	WhitelistMode                 bool
+	Whitelist                     []string
+	BasicAuthMode                 bool
+	BasicAuthUser                 BasicAuthUser
+	EnableUserAccounts            bool
+	EnableCORSProxy               bool
+	BrowserLaunchEnabled          bool
+	BrowserLaunchBrowser          string
+	BrowserLaunchHostname         string
+	BrowserLaunchPort             int
+	BrowserLaunchAvoidLocalhost   bool
+	RequestProxyEnabled           bool
+	RequestProxyURL               string
+	AllowKeysExposure             bool
+	Raw                           map[string]any
 }
 
 // BasicAuthUser stores optional HTTP Basic Auth credentials.
@@ -43,15 +47,17 @@ type BasicAuthUser struct {
 // DefaultConfig returns sensible VoidWaifu defaults.
 func DefaultConfig() *Config {
 	return &Config{
-		DataRoot:             "data",
-		ConfigPath:           "config.yaml",
-		Port:                 8000,
-		Host:                 "127.0.0.1",
-		Listen:               false,
-		WhitelistMode:        true,
-		Whitelist:            []string{"::1", "127.0.0.1"},
-		BasicAuthMode:        false,
-		EnableUserAccounts:   false,
+		ExtensionsEnabled:           true,
+		ServerPluginsDir:            "plugins",
+		DataRoot:                    "data",
+		ConfigPath:                  "config.yaml",
+		Port:                        8000,
+		Host:                        "127.0.0.1",
+		Listen:                      false,
+		WhitelistMode:               true,
+		Whitelist:                   []string{"::1", "127.0.0.1"},
+		BasicAuthMode:               false,
+		EnableUserAccounts:          false,
 		EnableCORSProxy:             false,
 		BrowserLaunchEnabled:        true,
 		BrowserLaunchBrowser:        "default",
@@ -80,6 +86,8 @@ func Load(configPath string, dataRootOverride string) (*Config, error) {
 	raw := map[string]any{}
 	if defaultBytes, err := os.ReadFile(filepath.Join("default", "config.yaml")); err == nil {
 		_ = yaml.Unmarshal(defaultBytes, &raw)
+		// The bundled SillyTavern template enables auto-update. Require explicit opt-in.
+		delete(raw, "enableServerPluginsAutoUpdate")
 	}
 	if userBytes, err := os.ReadFile(configPath); err == nil {
 		var userMap map[string]any
@@ -145,6 +153,30 @@ func Load(configPath string, dataRootOverride string) (*Config, error) {
 		cfg.RequestProxyURL = v
 	}
 
+	if v, ok := getString(raw, "pluginsDir"); ok && strings.TrimSpace(v) != "" {
+		cfg.ServerPluginsDir = strings.TrimSpace(v)
+	}
+	if v := firstEnv("VOIDWAIFU_PLUGINSDIR"); v != "" {
+		cfg.ServerPluginsDir = v
+	}
+	if v, ok := getBool(raw, "enableServerPluginsAutoUpdate"); ok {
+		cfg.EnableServerPluginsAutoUpdate = v
+	}
+	if v := firstEnv("VOIDWAIFU_ENABLESERVERPLUGINSAUTOUPDATE", "SILLYTAVERN_ENABLESERVERPLUGINSAUTOUPDATE"); v != "" {
+		cfg.EnableServerPluginsAutoUpdate = parseBool(v)
+	}
+	if v, ok := getBool(raw, "enableServerPlugins"); ok {
+		cfg.EnableServerPlugins = v
+	}
+	if v := firstEnv("VOIDWAIFU_ENABLESERVERPLUGINS", "SILLYTAVERN_ENABLESERVERPLUGINS"); v != "" {
+		cfg.EnableServerPlugins = parseBool(v)
+	}
+	if v, ok := getBool(raw, "extensions.enabled"); ok {
+		cfg.ExtensionsEnabled = v
+	}
+	if v := firstEnv("VOIDWAIFU_EXTENSIONS_ENABLED", "SILLYTAVERN_EXTENSIONS_ENABLED"); v != "" {
+		cfg.ExtensionsEnabled = parseBool(v)
+	}
 	// Environment variable overrides (VOIDWAIFU_* takes priority over SILLYTAVERN_*)
 	if v := firstEnv("VOIDWAIFU_DATAROOT", "SILLYTAVERN_DATAROOT"); v != "" {
 		cfg.DataRoot = v

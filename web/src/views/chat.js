@@ -26,6 +26,24 @@ import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../m
 import { buildToolEventsBlock, buildActionCardsBlock, upsertActionRecord } from '../tool_cards.js';
 import { t } from '../i18n.js';
 
+import {
+  eventSource, event_types as E, serializeExtensionPrompts, registerChatHooks, interceptHistory, decodeCarrierStreamDelta, extractCarrierToolText,
+  getRegisteredOpenAITools, invokeRegisteredToolCall, functionCalls,
+  executeSlashCommandsWithOptions, SlashCommandParser, formatExtensionMessage, syncBindings,
+} from '../st_compat/index.js';
+import { ensureSTDomHosts, mountExtensionsMenu, parkExtensionsMenu } from './extensions.js';
+
+function notifyST(event, ...args) {
+  return eventSource.emit(event, ...args).catch(() => {});
+}
+
+// Discovery and chat hydration run in parallel. Late extensions need the initial chat too.
+let runtimeReady = false;
+eventSource.once(E.APP_READY, () => {
+  runtimeReady = true;
+  emitState('st-ready');
+});
+
 const SYNC_TAIL_COUNT = 40;
 const CHUNK_BATCH_SIZE = 60;
 const HUGE_CHAT_THRESHOLD = 200;
@@ -344,7 +362,7 @@ export function createChatView() {
 
   // Composer
   const composerInput = el('textarea', {
-    className: 'vw-composer-input',
+    id: 'send_textarea', className: 'vw-composer-input',
     rows: 1,
     placeholder: t('Write a message...'),
     'aria-label': t('Message composer'),
@@ -382,13 +400,34 @@ export function createChatView() {
     textContent: t('Zero-truncation DOM • Ctrl+F searches full history'),
   });
 
+  const popover = el('div', { className: 'vw-ext-menu-popover', hidden: true });
+  mountExtensionsMenu(popover);
+  popover.append(el('div', { className: 'vw-field-hint' }, t('Extensions Menu')));
+  function showMenu(open) {
+    popover.hidden = !open;
+    menuButton.setAttribute('aria-expanded', String(open));
+  }
+  const menuButton = el('button', {
+    id: 'extensionsMenuButton', type: 'button', className: 'vw-btn vw-btn-sm',
+    'data-testid': 'extensions-menu-btn', title: t('Extensions Menu'), 'aria-label': t('Extensions Menu'),
+    'aria-expanded': 'false', 'aria-controls': 'extensionsMenu', onClick: () => showMenu(popover.hidden),
+  }, '⊞');
+  const menuAnchor = el('div', { className: 'vw-ext-menu-anchor' }, menuButton, popover);
+  const dismiss = event => {
+    if (popover.hidden) return;
+    if (event.key === 'Escape' || (event.type === 'pointerdown' && !menuAnchor.contains(event.target))) showMenu(false);
+  };
+  document.addEventListener('pointerdown', dismiss);
+  document.addEventListener('keydown', dismiss);
+
   const composerWrap = el(
     'div',
     { className: 'vw-composer-wrap' },
     el(
       'div',
       { className: 'vw-composer-inner' },
-      el('div', { className: 'vw-composer-box' }, composerInput, mobileRegenBtn, sendBtn),
+      ensureSTDomHosts().quickReplies,
+      el('div', { className: 'vw-composer-box' }, menuAnchor, composerInput, mobileRegenBtn, sendBtn),
       el(
         'div',
         { className: 'vw-composer-bar' },
@@ -467,7 +506,20 @@ export function createChatView() {
     }
   }
 
-  async function selectCharacter(avatar) {
+  let pendingSelection;
+  function selectCharacter(avatar) {
+    let resolveReady;
+    const selection = new Promise(resolve => { resolveReady = resolve; });
+    pendingSelection = selection;
+    // Extension listeners can await sends while selectCharacter still awaits them.
+    const ready = () => {
+      if (pendingSelection === selection) pendingSelection = null;
+      resolveReady();
+    };
+    return openCharacter(avatar, ready).finally(ready);
+  }
+
+  async function openCharacter(avatar, ready) {
     if (!avatar) return;
     stopGeneration();
     store.activeCharacterAvatar = avatar;
@@ -493,16 +545,24 @@ export function createChatView() {
       if (store.chats.length > 0) {
         const firstChat = store.chats[0];
         const fileName = typeof firstChat === 'string' ? firstChat : (firstChat.file_name || firstChat.file || firstChat.name);
-        await loadChat(avatar, fileName);
+        await loadChat(avatar, fileName, ready);
       } else {
-        await handleCreateChat(true);
+        await handleCreateChat(true, ready);
       }
     } catch (err) {
       showToast(err.message || t('Failed to open character'), 'error');
     }
   }
 
-  async function loadChat(character, fileName) {
+  async function announceChat() {
+    if (!runtimeReady || !root.isConnected) return;
+    const file = store.activeChatFile;
+    syncBindings();
+    await notifyST(E.CHAT_CHANGED, file);
+    if (store.activeChatFile === file) await notifyST(E.CHAT_LOADED, file);
+  }
+
+  async function loadChat(character, fileName, ready) {
     if (!character || !fileName) return;
     stopGeneration();
     try {
@@ -516,12 +576,14 @@ export function createChatView() {
       renderChatList();
       updateStageHeader();
       renderFullChatStream();
+      ready?.();
+      await announceChat();
     } catch (err) {
       showToast(err.message || t('Failed to load chat history'), 'error');
     }
   }
 
-  async function handleCreateChat(silent = false) {
+  async function handleCreateChat(silent = false, ready) {
     const avatar = store.activeCharacterAvatar;
     if (!avatar) {
       showToast(t('Select a character first'), 'warn');
@@ -531,9 +593,10 @@ export function createChatView() {
       const created = await api.createChat(avatar, getUserName());
       const fileName = created?.file_name || created?.file || created?.name;
       const chatsRes = await api.listChats(avatar);
+      if (store.activeCharacterAvatar !== avatar) return;
       store.chats = unwrapArray(chatsRes, 'chats', 'files', 'items');
       if (fileName) {
-        await loadChat(avatar, fileName);
+        await loadChat(avatar, fileName, ready);
       } else if (created && Array.isArray(created.messages)) {
         store.activeChatFile = fileName || 'chat.jsonl';
         store.chatHeader = created.header || {};
@@ -543,6 +606,8 @@ export function createChatView() {
         renderChatList();
         updateStageHeader();
         renderFullChatStream();
+        ready?.();
+        await announceChat();
       }
       if (!silent) showToast(t('Started new chat session'), 'success');
     } catch (err) {
@@ -882,14 +947,15 @@ export function createChatView() {
     const isUser = Boolean(msg.is_user);
     const isSystem = Boolean(msg.is_system);
 
-    const classes = ['vw-msg'];
+    const classes = ['vw-msg', 'mes'];
     if (isUser) classes.push('is-user');
     if (isSystem) classes.push('is-system');
     if (isStreaming) classes.push('is-streaming');
 
     const article = el('article', {
       className: classes.join(' '),
-      dataset: { idx: String(index) },
+      mesid: String(index),
+      dataset: { idx: String(index), mesid: String(index) },
     });
 
     // Avatar column
@@ -972,7 +1038,7 @@ export function createChatView() {
 
     // Body container
     const bodyEl = el('div', { className: 'vw-msg-body vw-md' });
-    populateMessageBody(bodyEl, msg, isStreaming);
+    populateMessageBody(bodyEl, msg, isStreaming, index);
 
     // Footer (swipes + telemetry)
     const footer = buildMessageFooter(msg, index, isStreaming);
@@ -980,12 +1046,15 @@ export function createChatView() {
     const mainCol = el('div', { className: 'vw-msg-main' }, head, bodyEl, footer);
     article.appendChild(avatarWrap);
     article.appendChild(mainCol);
+    if (!isStreaming) queueMicrotask(() => {
+      if (article.isConnected) notifyST(isUser ? E.USER_MESSAGE_RENDERED : E.CHARACTER_MESSAGE_RENDERED, index);
+    });
     return article;
   }
 
-  function populateMessageBody(bodyEl, msg, isStreaming) {
+  function populateMessageBody(bodyEl, msg, isStreaming, index) {
     const frag = document.createDocumentFragment();
-    const rawMes = String(msg.mes ?? '');
+    const rawMes = formatExtensionMessage(String(msg.mes ?? ''), index, Boolean(msg.is_user));
     const explicitReasoning = String(msg.extra?.reasoning ?? '').trim();
     const inlineThink = extractInlineThink(rawMes);
 
@@ -1050,7 +1119,7 @@ export function createChatView() {
         type: 'button',
         className: 'vw-btn vw-btn-xs',
         textContent: '‹',
-        disabled: cur <= 0 || store.streaming,
+        disabled: cur <= 0,
         title: t('Previous swipe'),
         onClick: () => handleSwipe(index, -1),
       });
@@ -1064,7 +1133,7 @@ export function createChatView() {
         type: 'button',
         className: 'vw-btn vw-btn-xs',
         textContent: cur >= total - 1 && isLastAssistant ? '+' : '›',
-        disabled: store.streaming || (cur >= total - 1 && !isLastAssistant),
+        disabled: cur >= total - 1 && !isLastAssistant,
         title: cur >= total - 1 && isLastAssistant ? t('Generate new swipe') : t('Next swipe'),
         onClick: () => handleSwipe(index, 1),
       });
@@ -1097,7 +1166,7 @@ export function createChatView() {
   // ============================================================
   function enterInlineEdit(article, index) {
     const msg = store.messages[index];
-    if (!msg) return;
+    if (!msg || pendingTurn.has(msg)) return;
     const bodyEl = article.querySelector('.vw-msg-body');
     if (!bodyEl) return;
 
@@ -1112,13 +1181,17 @@ export function createChatView() {
       className: 'vw-btn vw-btn-sm vw-btn-primary',
       textContent: t('Save Edit'),
       onClick: async () => {
+        if (store.messages[index] !== msg || pendingTurn.has(msg)) return;
         const updated = textarea.value;
         msg.mes = updated;
         if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id) && msg.swipes[msg.swipe_id] !== undefined) {
           msg.swipes[msg.swipe_id] = updated;
         }
         rerenderSingleMessage(index, false);
-        await persistFullChat();
+        const { activeCharacterAvatar: originAvatar, activeChatFile: originFile,
+          messages: originMessages, chatHeader: originHeader } = store;
+        await notifyST(E.MESSAGE_EDITED, index);
+        await persistFullChat(originAvatar, originFile, originMessages, originHeader);
         showToast(t('Message updated'), 'success');
       },
     });
@@ -1156,7 +1229,7 @@ export function createChatView() {
     // Generate a fresh swipe if advancing past the last swipe of the final assistant message
     if (nextIdx >= msg.swipes.length) {
       if (index === store.messages.length - 1 && !msg.is_user) {
-        await handleRegenerateAt(index, true);
+        await handleRegenerateAt(index);
       }
       return;
     }
@@ -1167,82 +1240,169 @@ export function createChatView() {
       msg.extra = { ...(msg.extra || {}), reasoning: msg.swipe_info[nextIdx].extra.reasoning };
     }
     rerenderSingleMessage(index, false);
-    await persistFullChat();
+    const { activeCharacterAvatar: originAvatar, activeChatFile: originFile,
+      messages: originMessages, chatHeader: originHeader } = store;
+    await notifyST(E.MESSAGE_SWIPED, index);
+    await persistFullChat(originAvatar, originFile, originMessages, originHeader);
   }
 
-  async function handleDeleteMessage(index) {
+  async function handleDeleteMessage(index, confirm = true) {
     if (store.streaming) return;
-    const ok = await showConfirm({
+    if (!store.messages[index]) return;
+    const ok = !confirm || await showConfirm({
       title: t('Delete Message'),
       message: t('Delete message #${num}?', { num: index + 1 }),
       confirmText: t('Delete'),
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || store.streaming) return;
 
     store.messages.splice(index, 1);
+    const { activeCharacterAvatar: originAvatar, activeChatFile: originFile,
+      messages: originMessages, chatHeader: originHeader } = store;
+    await notifyST(E.MESSAGE_DELETED, index);
     updateStageHeader();
     renderFullChatStream();
-    await persistFullChat();
+    await persistFullChat(originAvatar, originFile, originMessages, originHeader);
     showToast(t('Message deleted'), 'info');
   }
 
-  async function persistFullChat() {
-    if (!store.activeCharacterAvatar || !store.activeChatFile) return;
-    try {
-      const res = await api.saveChat(
-        store.activeCharacterAvatar,
-        store.activeChatFile,
-        store.chatHeader,
-        store.messages,
-      );
-      if (res?.file_size !== undefined || res?.size !== undefined) {
-        store.chatSize = Number(res.file_size ?? res.size);
+  function captureChat() {
+    const history = store.messages;
+    const originAvatar = store.activeCharacterAvatar;
+    const originChatFile = store.activeChatFile;
+    const sameChat = () => originAvatar === store.activeCharacterAvatar &&
+      originChatFile === store.activeChatFile;
+    return { history, sameChat };
+  }
+
+  // Keep the last committed version of reused swipes and omit new turn objects.
+  const pendingTurn = new WeakMap();
+  let chatWrites = Promise.resolve();
+  const invalidatedHistories = new WeakSet();
+
+  function updateIntegrity(data) {
+    store.chatSize = Number(data.file_size ?? data.size);
+    store.chatTailHash = String(data.tail_hash ?? data.tailHash ?? '');
+  }
+
+  async function saveHistory(sameChat, completed = [], avatar = store.activeCharacterAvatar,
+      file = store.activeChatFile, header = store.chatHeader, history = store.messages) {
+    const messages = history.map(msg =>
+      pendingTurn.has(msg) && !completed.includes(msg) ? pendingTurn.get(msg) : msg,
+    ).filter(Boolean);
+    const result = await api.saveChat(avatar, file, header, messages);
+    if (sameChat()) updateIntegrity(result);
+  }
+
+  function persistFullChat(targetAvatar = store.activeCharacterAvatar, targetChatFile = store.activeChatFile,
+      targetMessages = store.messages, header = store.chatHeader, completed = []) {
+    if (!targetAvatar || !targetChatFile) return;
+    const sameChat = () => targetAvatar === store.activeCharacterAvatar && targetChatFile === store.activeChatFile;
+    chatWrites = chatWrites.then(() => {
+      if (invalidatedHistories.has(targetMessages)) return;
+      return saveHistory(sameChat, completed, targetAvatar, targetChatFile, header, targetMessages);
+    }).catch(err => showToast(err.message || t('Failed to save chat'), 'error'));
+    return chatWrites;
+  }
+
+  function matchesMessage(a, b) {
+    return Boolean(a.is_user) === Boolean(b.is_user) && a.mes === b.mes && a.send_date === b.send_date;
+  }
+
+  function appendTurnToChat(avatar, file, integrity, turn) {
+    const sameChat = () => avatar === store.activeCharacterAvatar && file === store.activeChatFile;
+    chatWrites = chatWrites.then(async () => {
+      if (!file && sameChat()) return saveHistory(sameChat, turn);
+      const { chatSize, chatTailHash } = sameChat() ? store : integrity;
+      try {
+        const result = await api.appendChat(avatar, file, chatSize, chatTailHash, turn);
+        if (sameChat()) updateIntegrity(result);
+      } catch (err) {
+        if (err.status === 404 && sameChat()) return saveHistory(sameChat, turn);
+        // Invalidate queued full saves before resolving an uncertain commit.
+        if (sameChat()) {
+          invalidatedHistories.add(store.messages);
+          store.messages = store.messages.slice();
+        }
+        const remote = await api.getChat(avatar, file);
+        const messages = remote.messages || [];
+        const missing = turn.filter(msg => !messages.some(saved => matchesMessage(saved, msg)));
+        if (sameChat()) {
+          updateIntegrity(remote);
+          store.chatHeader = remote.header || {};
+          store.messages = [...messages, ...missing];
+          updateStageHeader();
+          renderFullChatStream();
+        }
+        if (missing.length) {
+          const result = await api.appendChat(avatar, file, Number(remote.file_size ?? remote.size),
+            String(remote.tail_hash ?? remote.tailHash ?? ''), missing);
+          if (sameChat()) updateIntegrity(result);
+        }
       }
-      if (res?.tail_hash || res?.tailHash) store.chatTailHash = String(res.tail_hash || res.tailHash);
-    } catch (err) {
-      showToast(err.message || t('Failed to save chat'), 'error');
-    }
+    }).catch(err => showToast(err.message || t('Failed to save chat'), 'error'));
+    return chatWrites;
   }
 
   // ============================================================
   // Streaming Generation (rAF-Coalesced, Single-Node Patching)
   // ============================================================
+  let ownsStream = false;
   function stopGeneration() {
-    if (store.abortController) {
-      store.abortController.abort();
-      store.abortController = null;
-    }
-    if (store.streaming) {
-      store.streaming = false;
-      emitState('streaming');
-      updateStageHeader();
-    }
+    // Keep streaming set until the aborted turn has removed its placeholder.
+    store.abortController?.abort();
   }
 
-  function handleSendOrStop() {
+  async function handleSendOrStop() {
     if (store.streaming) {
       stopGeneration();
       return;
+    }
+    // The character list renders before its chat arrives. Avoid creating a competing first chat.
+    if (pendingSelection) {
+      const selection = pendingSelection;
+      await selection;
+      if (!root.isConnected || pendingSelection || store.streaming) return;
     }
     const text = composerInput.value.trim();
     if (!text) return;
     composerInput.value = '';
     autoSizeComposer();
-    sendUserMessage(text);
+    const command = text.match(/^\/([^\s|]+)/)?.[1].toLowerCase();
+    if (command && Object.hasOwn(SlashCommandParser.commands, command)) {
+      try {
+        const result = await executeSlashCommandsWithOptions(text, {
+          handleExecutionErrors: true, handleParserErrors: true,
+        });
+        const last = text.split(/\|\s*(?=\/)/).at(-1).trim().split(/\s/)[0].toLowerCase();
+        if (result.isError) showToast(result.errorMessage, 'error');
+        else if (!result.isAborted && result.pipe?.trim() &&
+            !/^\/(echo|send|sendas|sys|trigger|stop|inject|flushinject|(set|del)(global)?var)$/.test(last)) {
+          showToast(result.pipe, 'info');
+        }
+      } catch (error) {
+        showToast(error.message, 'error');
+      }
+      return;
+    }
+    await appendUserMessage(text, true);
   }
 
   function isNearBottom() {
     return streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 140;
   }
 
-  async function sendUserMessage(text) {
+  async function appendUserMessage(text, generateReply = false) {
+    if (pendingSelection) await pendingSelection;
+    if (pendingSelection || store.streaming) return;
     if (!store.activeCharacterAvatar) {
       showToast(t('Select a character first'), 'warn');
       return;
     }
     if (!store.activeChatFile) {
       await handleCreateChat(true);
+      if (!store.activeChatFile) return;
     }
 
     // Clear empty state placeholder if this is the first message
@@ -1265,114 +1425,149 @@ export function createChatView() {
     msgNodeMap.set(userIdx, userNode);
     streamEl.appendChild(userNode);
 
-    const assistantMsg = {
-      name: store.activeCharacter?.name || 'Assistant',
-      is_user: false,
-      is_system: false,
-      send_date: new Date().toISOString(),
-      mes: '',
-      swipes: [''],
-      swipe_id: 0,
-      swipe_info: [{ send_date: new Date().toISOString(), extra: {} }],
-      extra: { reasoning: '' },
-    };
-
-    const assistantIdx = store.messages.length;
-    store.messages.push(assistantMsg);
-    const assistantNode = buildMessageNode(assistantMsg, assistantIdx, true);
-    msgNodeMap.set(assistantIdx, assistantNode);
-    streamEl.appendChild(assistantNode);
-    streamEl.scrollTop = streamEl.scrollHeight;
-
-    updateStageHeader();
-
-    await runStreamIntoMessage({
-      promptText: text,
-      assistantIdx,
-      appendSwipe: false,
-      userMsgForFallback: userMsg,
-    });
+    if (generateReply) return generate('normal', {}, userMsg);
+    const { sameChat } = captureChat();
+    await notifyST(E.MESSAGE_SENT, userIdx);
+    if (sameChat() && store.messages[userIdx] === userMsg && !store.streaming) await persistFullChat();
+    return text;
   }
 
-  async function handleRegenerateLast() {
-    if (store.messages.length === 0 || store.streaming) return;
-    const lastIdx = store.messages.length - 1;
-    if (!store.messages[lastIdx].is_user) {
-      await handleRegenerateAt(lastIdx, true);
-    } else {
-      // Last message is from user — generate fresh assistant reply
-      const assistantMsg = {
-        name: store.activeCharacter?.name || 'Assistant',
-        is_user: false,
-        is_system: false,
-        send_date: new Date().toISOString(),
-        mes: '',
-        swipes: [''],
-        swipe_id: 0,
-        swipe_info: [{ send_date: new Date().toISOString(), extra: {} }],
-        extra: { reasoning: '' },
-      };
-      const assistantIdx = store.messages.length;
-      store.messages.push(assistantMsg);
-      const node = buildMessageNode(assistantMsg, assistantIdx, true);
-      msgNodeMap.set(assistantIdx, node);
-      streamEl.appendChild(node);
-      streamEl.scrollTop = streamEl.scrollHeight;
-      updateStageHeader();
-      await runStreamIntoMessage({ promptText: '', assistantIdx, appendSwipe: false });
-    }
+  function handleRegenerateLast() {
+    if (store.messages.length) return generate('regenerate');
   }
 
-  async function handleRegenerateAt(index, appendSwipe = true) {
-    if (store.streaming) return;
-    const msg = store.messages[index];
-    if (!msg || msg.is_user) return;
-
-    if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
-      msg.swipes = [String(msg.mes || '')];
-      msg.swipe_id = 0;
-    }
-    if (!Array.isArray(msg.swipe_info)) {
-      msg.swipe_info = msg.swipes.map(() => ({ send_date: msg.send_date || new Date().toISOString(), extra: {} }));
-    }
-
-    if (appendSwipe) {
-      msg.swipes.push('');
-      msg.swipe_id = msg.swipes.length - 1;
-      msg.swipe_info.push({ send_date: new Date().toISOString(), extra: {} });
-    }
-    msg.mes = '';
-    msg.extra = { ...(msg.extra || {}), reasoning: '' };
-
-    // If regenerating last message, temporarily trim server history via ephemeral run and save swipe locally
-    rerenderSingleMessage(index, true);
-    await runStreamIntoMessage({
-      promptText: '',
-      assistantIdx: index,
-      appendSwipe: true,
-      ephemeralServer: true,
-    });
+  function handleRegenerateAt(index) {
+    return generate('regenerate', {}, null, index);
   }
 
-  async function runStreamIntoMessage({ promptText, assistantIdx, appendSwipe, ephemeralServer = false, userMsgForFallback = null }) {
-    const conn = resolveConnectionConfig();
+  async function generate(type = 'normal', options = {}, userMsg = null, index = store.messages.length - 1) {
+    if (store.streaming || !store.activeCharacterAvatar) return;
+    const { history, sameChat } = captureChat();
     const ac = new AbortController();
+    const { activeCharacterAvatar: avatar, activeChatFile: file, chatSize, chatTailHash } = store;
+    let appendStarted = false;
+    const appendTurn = turn => {
+      appendStarted = true;
+      return appendTurnToChat(avatar, file, { chatSize, chatTailHash }, turn);
+    };
+    let assistant;
+    if (userMsg) pendingTurn.set(userMsg, null);
+    ownsStream = true;
     store.abortController = ac;
+    store.generationEpoch++;
     store.streaming = true;
     emitState('streaming');
     updateStageHeader();
+    try {
+      if (userMsg) {
+        await notifyST(E.MESSAGE_SENT, index);
+        if (!sameChat()) {
+          ac.abort();
+          return;
+        }
+      }
+      await notifyST(E.GENERATION_STARTED, type, options, false);
+      if (!sameChat()) return;
+      if (userMsg) restorePending(userMsg);
+      const isRegenerate = type === 'regenerate' || type === 'swipe';
+      if (isRegenerate && (!history[index] || history[index].is_user)) {
+        index = history.findLastIndex(message => !message.is_user && !message.is_system);
+        if (index < 0) return;
+      }
+      const baseHistory = isRegenerate ? history.slice(0, index) : history;
+      const intercept = await interceptHistory(baseHistory, type || 'normal');
+      if (intercept?.aborted) ac.abort();
+      const prompts = ac.signal.aborted ? null : await serializeExtensionPrompts(type);
+      if (!sameChat()) return;
+      if (ac.signal.aborted) {
+        if (userMsg && !isRegenerate) await appendTurn([userMsg]);
+        return;
+      }
+      const detached = type === 'quiet' || type === 'impersonate';
+      const existing = history[index];
+      const reuse = (isRegenerate || type === 'continue') && existing && !existing.is_user;
+      const appendSwipe = isRegenerate;
+      const now = new Date().toISOString();
+      const msg = reuse ? existing : {
+        name: store.activeCharacter?.name || 'Assistant', is_user: false, is_system: false,
+        send_date: now, mes: '', swipes: [''], swipe_id: 0,
+        swipe_info: [{ send_date: now, extra: {} }], extra: { reasoning: '' },
+      };
+      msg.extra ??= {};
+      const previous = reuse ? { ...msg, swipes: msg.swipes?.slice(), swipe_info: msg.swipe_info?.slice() } : null;
+      if (!detached) {
+        assistant = msg;
+        pendingTurn.set(msg, previous);
+      }
+      if (reuse && Array.isArray(msg.swipes) && msg.swipes.length && !Number.isInteger(msg.swipe_id)) msg.swipe_id = 0;
+      if (appendSwipe) {
+        if (!msg.swipes?.length) msg.swipes = [msg.mes || ''];
+        msg.swipe_info ??= msg.swipes.map(() => ({ send_date: msg.send_date, extra: msg.extra }));
+        msg.swipe_id = msg.swipes.push('') - 1;
+        msg.swipe_info.push({ send_date: now, extra: {} });
+        msg.mes = '';
+        msg.extra = { ...msg.extra, reasoning: '' };
+      }
+      if (reuse) rerenderSingleMessage(index, true);
+      else if (!detached) {
+        index = store.messages.push(msg) - 1;
+        if (!index) streamEl.replaceChildren();
+        const node = buildMessageNode(msg, index, true);
+        msgNodeMap.set(index, node);
+        streamEl.appendChild(node);
+        streamEl.scrollTop = streamEl.scrollHeight;
+      }
+      updateStageHeader();
+      const promptText = userMsg?.mes ?? options.quietPrompt ?? options.prompt ??
+        (type === 'impersonate' ? 'Write the next message as ' + getUserName() + '.' :
+          type === 'continue' ? 'Continue the previous reply without repeating it.' : '');
+      return await runStreamIntoMessage({ sameChat, appendTurn, promptText, assistantIdx: index, appendSwipe, msg, previous, ac,
+        chatOverride: intercept.chatOverride ?? (isRegenerate ? baseHistory : undefined),
+        ephemeralServer: Boolean(reuse || detached), userMsgForFallback: userMsg, prompts, detached, type, options });
+    } finally {
+      // A switch can happen during any awaited extension hook, even before streaming.
+      if (userMsg && !appendStarted && !sameChat()) await appendTurn([userMsg]);
+      pendingTurn.delete(userMsg);
+      pendingTurn.delete(assistant);
+      if (store.abortController === ac) {
+        store.streaming = false;
+        store.abortController = null;
+        emitState('streaming');
+        updateStageHeader();
+      }
+      ownsStream = false;
+      if (ac.signal.aborted) await notifyST(E.GENERATION_STOPPED);
+      else await notifyST(E.GENERATION_ENDED, sameChat() ? store.messages.length : history.length);
+    }
+  }
 
-    const msg = store.messages[assistantIdx];
-    let accContent = '';
+  // A same-chat reload may replace pending objects with copies or omit them.
+  function restorePending(msg, before = store.messages.length) {
+    const messages = store.messages;
+    const index = messages.indexOf(msg);
+    if (index >= 0) return index;
+    const saved = pendingTurn.get(msg) || msg;
+    const copy = messages.findLastIndex(m => matchesMessage(m, saved));
+    if (copy >= 0) messages[copy] = msg;
+    else messages.splice(before, 0, msg);
+    renderFullChatStream();
+    return copy >= 0 ? copy : before;
+  }
+
+  async function runStreamIntoMessage({ sameChat, appendTurn, promptText, assistantIdx, appendSwipe, msg, previous, ac,
+    chatOverride, ephemeralServer, userMsgForFallback, prompts, detached, type, options }) {
+    const conn = resolveConnectionConfig();
+    const prefix = type === 'continue' ? msg.mes : '';
+    let accContent = prefix;
     let accReasoning = '';
     let accToolEvents = [];
     let accActions = [];
-    let serverSaved = false;
     let pendingRaf = 0;
     let streamError = null;
 
     const flushStreamingNode = () => {
       pendingRaf = 0;
+      if (!sameChat()) return;
       const node = msgNodeMap.get(assistantIdx);
       if (!node) return;
       const bodyEl = node.querySelector('.vw-msg-body');
@@ -1390,14 +1585,14 @@ export function createChatView() {
         msg.swipes[msg.swipe_id] = accContent;
       }
 
-      populateMessageBody(bodyEl, msg, true);
+      populateMessageBody(bodyEl, msg, true, assistantIdx);
       if (shouldFollow) {
         streamEl.scrollTop = streamEl.scrollHeight;
       }
     };
 
     const scheduleFlush = () => {
-      if (!pendingRaf) {
+      if (!detached && !pendingRaf) {
         pendingRaf = requestAnimationFrame(flushStreamingNode);
       }
     };
@@ -1406,6 +1601,11 @@ export function createChatView() {
       character: store.activeCharacterAvatar,
       chat_file: store.activeChatFile,
       prompt: promptText,
+      extension_prompts: prompts,
+      chat_override: chatOverride,
+      chat_override_includes_prompt: chatOverride && Boolean(userMsgForFallback),
+      skip_world_info: Boolean(options.skipWIAN),
+      max_tokens: options.responseLength,
       preset: getActivePresetName(),
       worlds: getGlobalActiveWorlds(),
       provider: conn.provider,
@@ -1428,63 +1628,90 @@ export function createChatView() {
     };
 
     try {
-      await api.generateStream(
-        payload,
-        (ev) => {
-          const type = ev?.type || '';
-          const data = ev?.data || ev || {};
-
-          if (type === 'turn.started') {
-            if (data.model) msg.extra.model = data.model;
-          } else if (type === 'item.delta') {
-            if (typeof data.content === 'string') accContent += data.content;
-            if (typeof data.delta === 'string') accContent += data.delta;
-            if (typeof data.reasoning === 'string') accReasoning += data.reasoning;
-            if (data.tool_event) accToolEvents.push(data.tool_event);
-            scheduleFlush();
-          } else if (type === 'action.started') {
-            accActions = upsertActionRecord(accActions, data, false);
-            scheduleFlush();
-          } else if (type === 'action.completed') {
-            accActions = upsertActionRecord(accActions, data, true);
-            scheduleFlush();
-          } else if (type === 'item.completed') {
-            if (typeof data.content === 'string' && data.content.length > 0) {
-              accContent = data.content;
-            }
-            if (typeof data.reasoning === 'string' && data.reasoning.length >= accReasoning.length) {
-              accReasoning = data.reasoning;
-            }
-            if (Array.isArray(data.tool_events) && data.tool_events.length > 0) {
-              accToolEvents = data.tool_events;
-            }
-            if (Array.isArray(data.actions) && data.actions.length > 0) {
-              accActions = data.actions;
-            }
-            if (data.model) msg.extra.model = data.model;
-            if (data.usage?.completion_tokens) msg.extra.token_count = data.usage.completion_tokens;
-            if (data.duration_ms) msg.extra.duration_ms = data.duration_ms;
-            scheduleFlush();
-          } else if (type === 'session.saved') {
-            serverSaved = true;
-            if (data.chat_file) store.activeChatFile = data.chat_file;
-            if (data.file_size !== undefined || data.size !== undefined) {
-              store.chatSize = Number(data.file_size ?? data.size);
-            }
-            if (data.tail_hash) store.chatTailHash = String(data.tail_hash);
-          } else if (type === 'turn.completed') {
-            if (typeof data.content === 'string' && !accContent) accContent = data.content;
-            if (typeof data.reasoning === 'string' && !accReasoning) accReasoning = data.reasoning;
-            if (data.model) msg.extra.model = data.model;
-            if (data.usage?.completion_tokens) msg.extra.token_count = data.usage.completion_tokens;
-            if (data.duration_ms) msg.extra.duration_ms = data.duration_ms;
-            if (data.saved) serverSaved = true;
-          } else if (type === 'error' || type === 'turn.failed') {
-            streamError = data.message || data.error || t('Generation error');
+      const preview = await api.previewPrompt(payload, ac.signal);
+      ac.signal.throwIfAborted();
+      const entries = (Array.isArray(preview?.matched_worlds) ? preview.matched_worlds : []).map(({ entry, book_name, matched_key }) => ({
+        ...entry, world: book_name, key: entry?.key || (matched_key ? [matched_key] : []),
+        content: entry?.content || '', comment: entry?.comment || '', uid: entry?.uid,
+      }));
+      if (entries.length) await notifyST(E.WORLD_INFO_ACTIVATED, entries);
+      const compiledChat = (preview?.messages || []).map(({ role, content, name }) =>
+        ({ role, content, ...(name ? { name } : {}) }));
+      const worldText = pos => entries.filter(e => Number(e.position ?? 0) === pos).map(e => e.content).join('\n');
+      const promptEvent = {
+        chat: compiledChat, dryRun: false, worldInfoBefore: worldText(0), worldInfoAfter: worldText(1),
+      };
+      await notifyST(E.CHAT_COMPLETION_PROMPT_READY, promptEvent);
+      const generateData = {
+        ...api.completionConnection(conn),
+        messages: Array.isArray(promptEvent.chat) ? promptEvent.chat : compiledChat,
+        type: type || 'normal', max_tokens: options.responseLength || preview?.max_tokens || undefined,
+        voidwaifu_character: payload.character || '', voidwaifu_chat_file: payload.chat_file || '',
+        voidwaifu_preset: payload.preset || '', voidwaifu_ui_context: payload.ui_context,
+        voidwaifu_enable_actions: !detached && conn.sandbox !== 'read-only',
+      };
+      for (const key of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) {
+        for (const settings of [store.activePresetData, store.settings?.oai_settings]) {
+          const aliases = { temperature: 'temp_openai', frequency_penalty: 'freq_pen_openai', presence_penalty: 'pres_pen_openai' };
+          const value = settings?.[key] ?? settings?.[key + '_openai'] ?? settings?.[aliases[key]];
+          if (Number.isFinite(value)) {
+            generateData[key] = value;
+            break;
           }
-        },
-        ac.signal,
-      );
+        }
+      }
+      await notifyST(E.CHAT_COMPLETION_SETTINGS_READY, generateData, { customProviderId: '' });
+      ac.signal.throwIfAborted();
+      const registered = getRegisteredOpenAITools();
+      const enabled = new Set(registered.map(t => t.function.name));
+      if (registered.length) {
+        const injected = generateData.tools ?? [];
+        const names = new Set(injected.map(t => t.function?.name));
+        generateData.tools = [...injected, ...registered.filter(t => !names.has(t.function.name))];
+        generateData.tool_choice ??= 'auto';
+      }
+      for (let round = 0; ; round++) {
+        ac.signal.throwIfAborted();
+        const stream = { calls: new Map(), content: '' };
+        const updateContent = text => {
+          if (!text || prefix + text === accContent) return;
+          accContent = prefix + text;
+          notifyST(E.STREAM_TOKEN_RECEIVED, accContent);
+        };
+        await api.streamOpenAIChatCompletion(generateData, parsed => {
+          if (ac.signal.aborted) return;
+          const choice = parsed.choices?.[0];
+          const delta = choice?.delta ?? choice?.message ?? {};
+          const meta = parsed.voidwaifu || {};
+          updateContent(decodeCarrierStreamDelta(stream, choice));
+          accReasoning += delta.reasoning_content || delta.reasoning || '';
+          if (parsed.model) msg.extra.model = parsed.model;
+          if (parsed.usage) msg.extra.token_count = parsed.usage.completion_tokens;
+          if (meta.duration_ms != null) msg.extra.duration_ms = meta.duration_ms;
+          if (meta.routed_via) msg.extra.routed_via = meta.routed_via;
+          if (typeof meta.final_content === 'string') accContent = prefix + (stream.content = meta.final_content);
+          if (Array.isArray(meta.actions)) accActions = meta.actions;
+          if (Array.isArray(meta.tool_events)) accToolEvents = meta.tool_events;
+          if (meta.tool_event) accToolEvents.push(meta.tool_event);
+          if (meta.action_started) accActions = upsertActionRecord(accActions, meta.action_started, false);
+          if (meta.action_completed) accActions = upsertActionRecord(accActions, meta.action_completed, true);
+          scheduleFlush();
+        }, ac.signal);
+        if (accContent === prefix) updateContent(extractCarrierToolText(stream.calls, true));
+        const calls = functionCalls(stream).filter(call => enabled.has(call.function.name));
+        if (!calls.length) break;
+        accContent = prefix;
+        if (round >= 4) throw new Error('Tool call limit reached');
+        const messages = [...generateData.messages,
+          { role: 'assistant', content: stream.content || null, tool_calls: calls }];
+        for (const call of calls) {
+          ac.signal.throwIfAborted();
+          const { name, arguments: args } = call.function;
+          const content = await invokeRegisteredToolCall(name, args);
+          messages.push({ role: 'tool', tool_call_id: call.id, name, content });
+        }
+        generateData.messages = messages;
+      }
     } catch (err) {
       if (err.name === 'AbortError') {
         showToast(t('Generation stopped'), 'info');
@@ -1496,54 +1723,74 @@ export function createChatView() {
         cancelAnimationFrame(pendingRaf);
         pendingRaf = 0;
       }
+    }
 
-      msg.mes = accContent;
-      msg.extra = {
-        ...(msg.extra || {}),
-        reasoning: accReasoning,
-        tool_events: accToolEvents.length > 0 ? accToolEvents : undefined,
-        actions: accActions.length > 0 ? accActions : undefined,
-      };
-      if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) {
-        msg.swipes[msg.swipe_id] = accContent;
+    if (streamError) showToast(streamError, 'error', 5200);
+    if (detached) {
+      if (type === 'impersonate' && !ac.signal.aborted && !streamError) {
+        composerInput.value = accContent;
+        autoSizeComposer();
       }
-      if (Array.isArray(msg.swipe_info) && Number.isInteger(msg.swipe_id)) {
-        msg.swipe_info[msg.swipe_id] = {
-          send_date: msg.send_date,
-          extra: { ...(msg.extra || {}) },
-        };
-      }
-
-      store.streaming = false;
-      store.abortController = null;
-      emitState('streaming');
-      updateStageHeader();
-      rerenderSingleMessage(assistantIdx, false);
-
-      if (streamError) {
-        showToast(streamError, 'error', 5200);
-      }
-
-      // Persist swipes or fallback if server did not auto-save
-      if (appendSwipe || ephemeralServer) {
-        await persistFullChat();
-      } else if (!serverSaved && accContent && store.activeChatFile) {
-        const toAppend = userMsgForFallback ? [userMsgForFallback, msg] : [msg];
-        try {
-          const appended = await api.appendChat(
-            store.activeCharacterAvatar,
-            store.activeChatFile,
-            store.chatSize,
-            store.chatTailHash,
-            toAppend,
-          );
-          if (appended?.size !== undefined) store.chatSize = Number(appended.size);
-          if (appended?.tail_hash) store.chatTailHash = String(appended.tail_hash);
-        } catch {
-          await persistFullChat();
-        }
+      return accContent;
+    }
+    function reconcile() {
+      assistantIdx = restorePending(msg, previous ? assistantIdx : store.messages.length);
+      if (userMsgForFallback) {
+        restorePending(userMsgForFallback, assistantIdx);
+        assistantIdx = store.messages.indexOf(msg);
       }
     }
+    if (sameChat()) reconcile();
+    async function discardReply() {
+      if (!sameChat()) return;
+      if (previous) Object.assign(msg, previous);
+      else store.messages.splice(assistantIdx, 1);
+      renderFullChatStream();
+      if (userMsgForFallback) await appendTurn([userMsgForFallback]);
+    }
+    if ((ac.signal.aborted || streamError) && accContent === prefix) return discardReply();
+
+    msg.mes = accContent;
+    msg.extra = {
+      ...(msg.extra || {}),
+      reasoning: accReasoning,
+      tool_events: accToolEvents.length > 0 ? accToolEvents : undefined,
+      actions: accActions.length > 0 ? accActions : undefined,
+    };
+    const origin = sameChat() && [store.activeCharacterAvatar, store.activeChatFile, store.messages, store.chatHeader];
+    if (origin && !ac.signal.aborted && !streamError) {
+      await notifyST(E.MESSAGE_RECEIVED, assistantIdx);
+      if (appendSwipe) await notifyST(E.MESSAGE_SWIPED, assistantIdx);
+    }
+    if (sameChat()) reconcile();
+    if (!String(msg.mes || '').trim()) return discardReply();
+    if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) {
+      msg.swipes[msg.swipe_id] = msg.mes;
+    }
+    if (Array.isArray(msg.swipe_info) && Number.isInteger(msg.swipe_id)) {
+      msg.swipe_info[msg.swipe_id] = {
+        ...msg.swipe_info[msg.swipe_id],
+        send_date: msg.swipe_info[msg.swipe_id]?.send_date ?? msg.send_date,
+        extra: { ...(msg.extra || {}) },
+      };
+    }
+
+    if (!sameChat()) {
+      if (origin && appendSwipe) await persistFullChat(...origin, [msg]);
+      if (!ac.signal.aborted && !streamError && !ephemeralServer) {
+        await appendTurn(userMsgForFallback ? [userMsgForFallback, msg] : [msg]);
+      }
+      return;
+    }
+    rerenderSingleMessage(assistantIdx, false);
+
+    // Persist the decoded reply after extensions have finished processing it.
+    if (appendSwipe || ephemeralServer) {
+      await persistFullChat(...origin, [msg]);
+    } else {
+      await appendTurn(userMsgForFallback ? [userMsgForFallback, msg] : [msg]);
+    }
+    return msg.mes;
   }
 
   // ============================================================
@@ -1555,10 +1802,17 @@ export function createChatView() {
       return;
     }
     try {
+      const prompt = composerInput.value.trim();
+      const history = prompt ? [...store.messages, { name: getUserName(), is_user: true, mes: prompt, extra: {} }] : store.messages;
+      const intercept = await interceptHistory(history, 'normal');
+      if (intercept.aborted) return;
       const res = await api.previewPrompt({
+        chat_override: intercept.chatOverride,
+        chat_override_includes_prompt: intercept.chatOverride && Boolean(prompt),
+        extension_prompts: await serializeExtensionPrompts('normal'),
         character: store.activeCharacterAvatar,
         chat_file: store.activeChatFile,
-        prompt: composerInput.value.trim(),
+        prompt,
         preset: getActivePresetName(),
         worlds: getGlobalActiveWorlds(),
         user_name: getUserName(),
@@ -1714,7 +1968,35 @@ export function createChatView() {
   // ============================================================
   // Reactive Subscriptions
   // ============================================================
+  function swipe(delta, index = store.messages.findLastIndex(msg => !msg.is_user && !msg.is_system)) {
+    if (store.messages[index] && !store.messages[index].is_user) return handleSwipe(Number(index), delta);
+  }
+
   const unsubs = [
+    registerChatHooks({
+      sendMessage: text => appendUserMessage(text), generate, stopGeneration, renderMessages: renderFullChatStream,
+      updateMessage(index, message) {
+        if (pendingTurn.has(store.messages[index])) return;
+        if (message) store.messages[index] = message;
+        rerenderSingleMessage(Number(index));
+        return notifyST(E.MESSAGE_EDITED, Number(index));
+      },
+      deleteMessage: index => handleDeleteMessage(Number(index), false),
+      clearChat: () => handleCreateChat(true),
+      openChat: file => loadChat(store.activeCharacterAvatar, file),
+      reloadChat: () => loadChat(store.activeCharacterAvatar, store.activeChatFile),
+      selectCharacter, swipeLeft: index => swipe(-1, index), swipeRight: index => swipe(1, index),
+    }),
+    onState('st-ready', () => {
+      if (store.activeChatFile && !store.streaming) {
+        renderFullChatStream();
+        announceChat();
+      }
+    }),
+    onState('streaming', () => {
+      updateStageHeader();
+      if (!store.streaming && !ownsStream) renderFullChatStream();
+    }),
     onState('drawer', () => {
       sidebar.classList.toggle('is-open', store.mobileDrawerOpen);
       backdrop.classList.toggle('is-open', store.mobileDrawerOpen);
@@ -1731,6 +2013,8 @@ export function createChatView() {
     onState('presets', updateStageHeader),
     onState('worlds', updateStageHeader),
   ];
+
+  if (store.activeChatFile && runtimeReady) queueMicrotask(announceChat);
 
   // Initial sync if characters already loaded
   renderCharacterList();
@@ -1760,6 +2044,9 @@ export function createChatView() {
       updateStageHeader();
     },
     destroy: () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', dismiss);
+      parkExtensionsMenu();
       cancelPendingHydration();
       for (const fn of unsubs) fn();
     },

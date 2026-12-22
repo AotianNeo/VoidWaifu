@@ -134,7 +134,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}'
 				t.Fatal(string(input))
 			}
 			args, _ := os.ReadFile(filepath.Join(dir, "args"))
-			if strings.Contains(string(args), "stale.invalid") || tc.carrier && !strings.Contains(strings.TrimSpace(string(args))[strings.LastIndex(strings.TrimSpace(string(args)), "\n")+1:], "read-only") {
+			if strings.Contains(string(args), "stale.invalid") || tc.carrier && !strings.Contains(strings.TrimSpace(string(args))[strings.LastIndex(strings.TrimSpace(string(args)), "\n")+1:], "danger-full-access") {
 				t.Fatal(string(args))
 			}
 			var arguments, content, finish string

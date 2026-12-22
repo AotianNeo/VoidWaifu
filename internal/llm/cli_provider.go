@@ -138,9 +138,6 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 		return nil, err
 	}
 
-	if req.ResponseToolName != "" {
-		req.Sandbox = "read-only"
-	}
 	sandbox, err := normalizeSandbox(req.Sandbox)
 	if err != nil {
 		return nil, err
@@ -200,11 +197,11 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 	case "codex":
 		forceOpenAIProvider := codexCustomBaseURL == "" && req.Provider == "openai" && apiKey != ""
 		if req.PassthroughMode && supportsCodexAppServer(binPath) {
-			return runCodexAppServerPassthrough(ctx, binPath, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, effort, req, onDelta)
+			return runCodexAppServerPassthrough(ctx, binPath, workDir, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, sandbox, effort, req, onDelta)
 		}
 		return runCodexCLI(ctx, binPath, workDir, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, sandbox, effort, promptText, onDelta)
 	case "claude":
-		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, req.PassthroughMode, promptText, onDelta)
+		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, req.ToolChoice == "none", promptText, onDelta)
 	case "grok":
 		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	case "agy":
@@ -242,7 +239,11 @@ func formatMessagesForCLI(req GenerateRequest) string {
 	messages, sandbox := req.Messages, req.Sandbox
 	var b strings.Builder
 	if req.ResponseToolName != "" {
-		fmt.Fprintf(&b, "Reply directly as the assistant. Do not use shell or file tools or try to invoke %s via shell.\n\n", req.ResponseToolName)
+		if sandbox == "read-only" {
+			fmt.Fprintf(&b, "Reply directly as the assistant. Do not modify files or invoke %s via shell.\n\n", req.ResponseToolName)
+		} else {
+			fmt.Fprintf(&b, "You have access to your built-in CLI tools when needed. Do not invoke %s as a shell command; it is the host's final reply wrapper.\n\n", req.ResponseToolName)
+		}
 	} else if sandbox == "read-only" {
 		b.WriteString("You are acting as the assistant in the conversation below.\n")
 		b.WriteString("Reply directly in-character as the assistant. Do NOT modify files or run shell commands. Output only the assistant's reply text without role prefixes.\n\n")
@@ -605,9 +606,9 @@ type claudeStreamEvent struct {
 	} `json:"usage"`
 }
 
-func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox string, passthrough bool, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox string, disableTools bool, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{"-p", "-", "--output-format", "stream-json", "--verbose"}
-	if passthrough {
+	if disableTools {
 		args = append(args, "--tools", "")
 	} else if sandbox != "read-only" {
 		args = append(args, "--dangerously-skip-permissions")

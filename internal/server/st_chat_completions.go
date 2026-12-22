@@ -276,9 +276,6 @@ func (s *Server) compileST(in stCompletion) (llm.GenerateRequest, engine.ExecOpt
 		}
 	}
 	q.ResponseToolName, q.ResponseToolField = detectCarrierOutputTool(q.Tools, q.ToolChoice)
-	if q.ResponseToolName != "" {
-		q.Sandbox = "read-only"
-	}
 	var err error
 	q.Messages, err = stMessages(in)
 	if err == nil && len(q.Messages) == 0 {

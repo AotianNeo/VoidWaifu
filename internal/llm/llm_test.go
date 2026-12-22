@@ -562,8 +562,6 @@ func TestRealCodexAppServerPassthroughPreservesMultiRoleWire(t *testing.T) {
 		"=== System Instructions & Context ===",
 		"=== Conversation Transcript ===",
 		"The host automatically packages your reply",
-		"exec_command",
-		"write_stdin",
 	} {
 		if strings.Contains(captured, forbidden) {
 			t.Fatalf("wire payload leaked forbidden pollution %q:\n%s", forbidden, captured)
@@ -589,10 +587,16 @@ func TestRealCodexAppServerPassthroughPreservesMultiRoleWire(t *testing.T) {
 
 	toolSet := make(map[string]bool)
 	for _, tl := range parsed.Tools {
-		toolSet[tl.Name] = true
+		if tl.Name != "" {
+			toolSet[tl.Name] = true
+		} else if tl.Type != "" {
+			toolSet[tl.Type] = true
+		}
 	}
-	if !toolSet["read_turn_input"] || !toolSet["submit_story_output"] {
-		t.Fatalf("expected top-level read_turn_input and submit_story_output tools, got %+v", parsed.Tools)
+	for _, wantTool := range []string{"read_turn_input", "submit_story_output", "exec_command", "write_stdin", "view_image", "web_search"} {
+		if !toolSet[wantTool] {
+			t.Fatalf("expected tool %q in wire tools (built-in + carrier tools preserved), got %+v", wantTool, parsed.Tools)
+		}
 	}
 	if len(parsed.Input) != 5 {
 		t.Fatalf("expected 5 multi-role input items (developer + user + assistant + function_call + function_call_output), got %d: %+v", len(parsed.Input), parsed.Input)
@@ -601,5 +605,121 @@ func TestRealCodexAppServerPassthroughPreservesMultiRoleWire(t *testing.T) {
 		parsed.Input[3].Type != "function_call" || parsed.Input[3].Name != "read_turn_input" ||
 		parsed.Input[4].Type != "function_call_output" || parsed.Input[4].CallID != "call_read_input_0" {
 		t.Fatalf("unexpected wire input topology: %+v", parsed.Input)
+	}
+}
+
+func TestRealCodexAppServerPassthroughExecutesBuiltInToolThenCarrier(t *testing.T) {
+	realCodex, err := exec.LookPath("codex")
+	if err != nil || !supportsCodexAppServer(realCodex) {
+		t.Skip("real codex app-server binary not installed")
+	}
+
+	workDir := t.TempDir()
+	markerFile := filepath.Join(workDir, "probe.txt")
+	if err := os.WriteFile(markerFile, []byte("BUILTIN_EXEC_VALUE_42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		reqCount int
+		step2Raw string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqCount++
+		step := reqCount
+		if step == 2 {
+			step2Raw = string(raw)
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		var events []map[string]any
+		if step == 1 {
+			cmdArgs, _ := json.Marshal(map[string]any{"cmd": "cat probe.txt"})
+			events = []map[string]any{
+				{"type": "response.created", "response": map[string]any{"id": "resp_s1", "object": "response", "status": "in_progress", "output": []any{}}},
+				{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "fc_exec", "type": "function_call", "call_id": "call_exec_1", "name": "exec_command", "arguments": "", "status": "in_progress"}},
+				{"type": "response.function_call_arguments.done", "item_id": "fc_exec", "output_index": 0, "arguments": string(cmdArgs)},
+				{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "fc_exec", "type": "function_call", "call_id": "call_exec_1", "name": "exec_command", "arguments": string(cmdArgs), "status": "completed"}},
+				{"type": "response.completed", "response": map[string]any{"id": "resp_s1", "object": "response", "status": "completed", "usage": map[string]any{"input_tokens": 30, "output_tokens": 12, "total_tokens": 42}, "output": []any{
+					map[string]any{"id": "fc_exec", "type": "function_call", "call_id": "call_exec_1", "name": "exec_command", "arguments": string(cmdArgs), "status": "completed"},
+				}}},
+			}
+		} else {
+			events = []map[string]any{
+				{"type": "response.created", "response": map[string]any{"id": "resp_s2", "object": "response", "status": "in_progress", "output": []any{}}},
+				{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "fc_story", "type": "function_call", "call_id": "call_story_2", "name": "submit_story_output", "arguments": "", "status": "in_progress"}},
+				{"type": "response.function_call_arguments.done", "item_id": "fc_story", "output_index": 0, "arguments": `{"response":"Read probe: BUILTIN_EXEC_VALUE_42"}`},
+				{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "fc_story", "type": "function_call", "call_id": "call_story_2", "name": "submit_story_output", "arguments": `{"response":"Read probe: BUILTIN_EXEC_VALUE_42"}`, "status": "completed"}},
+				{"type": "response.completed", "response": map[string]any{"id": "resp_s2", "object": "response", "status": "completed", "usage": map[string]any{"input_tokens": 50, "output_tokens": 16, "total_tokens": 66}, "output": []any{
+					map[string]any{"id": "fc_story", "type": "function_call", "call_id": "call_story_2", "name": "submit_story_output", "arguments": `{"response":"Read probe: BUILTIN_EXEC_VALUE_42"}`, "status": "completed"},
+				}}},
+			}
+		}
+		for _, ev := range events {
+			b, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], b)
+		}
+	}))
+	defer upstream.Close()
+
+	client := NewClient("")
+	var toolEvents []string
+	res, err := client.Generate(context.Background(), GenerateRequest{
+		Provider:          "custom",
+		BaseURL:           upstream.URL + "/v1",
+		APIKey:            "test-key",
+		Model:             "gemini-4-neon",
+		Sandbox:           "danger-full-access",
+		WorkDir:           workDir,
+		PassthroughMode:   true,
+		ResponseToolName:  "submit_story_output",
+		ResponseToolField: "response",
+		Tools: []ToolDefinition{
+			{
+				Type: "function",
+				Function: ToolFunctionDef{
+					Name:        "submit_story_output",
+					Description: "Emit full story reply",
+					Parameters: map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"response": map[string]any{"type": "string"}},
+						"required":   []string{"response"},
+					},
+				},
+			},
+		},
+		Messages: []Message{
+			{Role: "user", Content: "Read probe.txt and reply in character.\n\nDeliver the entire reply exclusively via a single call to the submit_story_output function, passing {\"response\":\"<complete text>\"}. Preserve every format tag or structure requested by the conversation without adding unrequested headers or status boxes. Leave ordinary assistant text outside the tool call empty."},
+		},
+	}, func(d StreamDelta) {
+		if d.ToolEvent != "" {
+			toolEvents = append(toolEvents, d.ToolEvent)
+		}
+	})
+	if err != nil {
+		t.Fatalf("2-step passthrough Generate failed: %v", err)
+	}
+	if res.Content != "Read probe: BUILTIN_EXEC_VALUE_42" {
+		t.Fatalf("unexpected final content: %q", res.Content)
+	}
+	if len(toolEvents) == 0 || !strings.Contains(strings.Join(toolEvents, "\n"), "command_execution") {
+		t.Fatalf("expected command_execution tool event, got: %+v", toolEvents)
+	}
+	mu.Lock()
+	gotSteps := reqCount
+	gotStep2 := step2Raw
+	mu.Unlock()
+	if gotSteps != 2 {
+		t.Fatalf("expected 2 upstream requests (exec_command -> submit_story_output), got %d", gotSteps)
+	}
+	if !strings.Contains(gotStep2, "BUILTIN_EXEC_VALUE_42") {
+		t.Fatalf("expected real exec_command output in step 2 wire payload, got:\n%s", gotStep2)
+	}
+	if !strings.Contains(gotStep2, "When built-in or external tools") {
+		t.Fatalf("expected carrier prompt harmonized for built-in tools, got:\n%s", gotStep2)
 	}
 }

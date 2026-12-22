@@ -171,17 +171,20 @@ func buildCodexRolloutContentItems(msg Message, isAssistant bool) []map[string]a
 // runCodexAppServerPassthrough executes a multi-role chat completion strictly via the local
 // `codex app-server --listen stdio://` CLI subprocess with an isolated temporary CODEX_HOME.
 // This preserves exact multi-role user/assistant/developer/function_call/function_call_output
-// message topology and top-level function tool definitions (such as SillyTavern & Twintail
-// `read_turn_input` and `submit_story_output`) with zero coding-agent prompt or skill pollution,
-// while making zero direct upstream HTTP calls from Go.
+// message topology, top-level function tool definitions (such as SillyTavern & Twintail
+// `read_turn_input` and `submit_story_output`), AND Codex's native built-in tools
+// (`exec_command`, `write_stdin`, `web_search`, `view_image`, `image_generation`, `agents`)
+// with zero coding-agent refusal prompt or skill pollution and zero direct upstream HTTP calls.
 func runCodexAppServerPassthrough(
 	ctx context.Context,
 	binPath string,
+	requestedWorkDir string,
 	baseEnv []string,
 	secret string,
 	customBaseURL string,
 	forceOpenAIProvider bool,
 	model string,
+	sandbox string,
 	effort string,
 	req GenerateRequest,
 	onDelta func(StreamDelta),
@@ -199,12 +202,36 @@ func runCodexAppServerPassthrough(
 
 	codexHome := filepath.Join(realRoot, "codex_home")
 	fakeHome := filepath.Join(realRoot, "home")
-	workDir := filepath.Join(realRoot, "work")
-	for _, dir := range []string{codexHome, fakeHome, workDir} {
+	fallbackWorkDir := filepath.Join(realRoot, "work")
+	for _, dir := range []string{codexHome, fakeHome, fallbackWorkDir} {
 		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 			return nil, fmt.Errorf("codex passthrough mkdir: %w", mkErr)
 		}
 	}
+
+	workDir := strings.TrimSpace(requestedWorkDir)
+	if workDir == "" {
+		if wd, wdErr := os.Getwd(); wdErr == nil && strings.TrimSpace(wd) != "" {
+			workDir = wd
+		}
+	}
+	if workDir != "" {
+		if st, sErr := os.Stat(workDir); sErr == nil && st.IsDir() {
+			if resolvedWD, rErr := filepath.EvalSymlinks(workDir); rErr == nil && resolvedWD != "" {
+				workDir = resolvedWD
+			}
+		} else {
+			workDir = ""
+		}
+	}
+	if workDir == "" {
+		workDir = fallbackWorkDir
+	}
+
+	if sandbox == "" {
+		sandbox = "danger-full-access"
+	}
+	enableBuiltInTools := req.ToolChoice != "none"
 
 	// Place an empty regular file at $CODEX_HOME/skills so Codex cannot unpack built-in .system skills.
 	if wErr := os.WriteFile(filepath.Join(codexHome, "skills"), nil, 0o600); wErr != nil {
@@ -212,11 +239,10 @@ func runCodexAppServerPassthrough(
 	}
 
 	// Preserve direct `codex login` credentials when no explicit API key override is supplied.
+	realHome := envLookupValue(baseEnv, "HOME")
 	origCodexHome := envLookupValue(baseEnv, "CODEX_HOME")
-	if origCodexHome == "" {
-		if origHome := envLookupValue(baseEnv, "HOME"); origHome != "" {
-			origCodexHome = filepath.Join(origHome, ".codex")
-		}
+	if origCodexHome == "" && realHome != "" {
+		origCodexHome = filepath.Join(realHome, ".codex")
 	}
 	if secret == "" && origCodexHome != "" {
 		authSrc := filepath.Join(origCodexHome, "auth.json")
@@ -225,18 +251,26 @@ func runCodexAppServerPassthrough(
 		}
 	}
 
+	// Harmonize Twintail's single-call carrier prompts when built-in tools are active so the model
+	// can invoke built-in tools (exec_command, web_search, view_image, agents) first and then
+	// deliver the final user-facing reply via the carrier tool (submit_story_output / transam_content).
+	messages := req.Messages
+	if enableBuiltInTools && req.ResponseToolName != "" {
+		messages = adaptMessagesForBuiltInAndCarrierTools(req.Messages, req.ResponseToolName, req.ResponseToolField)
+	}
+
 	// Split leading system/developer messages into model_instructions_file; if none exist (e.g.
 	// Twintail demoted all system messages to user messages), write a single zero-width space
 	// so Codex skips its 17KB default coding-agent prompt without adding visible English instructions.
 	idx := 0
 	var leadInstructions []string
-	for idx < len(req.Messages) {
-		r := strings.ToLower(strings.TrimSpace(req.Messages[idx].Role))
+	for idx < len(messages) {
+		r := strings.ToLower(strings.TrimSpace(messages[idx].Role))
 		if r != "system" && r != "developer" {
 			break
 		}
-		if strings.TrimSpace(req.Messages[idx].Content) != "" {
-			leadInstructions = append(leadInstructions, req.Messages[idx].Content)
+		if strings.TrimSpace(messages[idx].Content) != "" {
+			leadInstructions = append(leadInstructions, messages[idx].Content)
 		}
 		idx++
 	}
@@ -264,6 +298,16 @@ func runCodexAppServerPassthrough(
 			if desc == "" {
 				desc = name
 			}
+			if enableBuiltInTools && req.ResponseToolName != "" && name == req.ResponseToolName {
+				field := req.ResponseToolField
+				if field == "" {
+					field = "response"
+				}
+				desc = fmt.Sprintf(
+					"Emit the final user-facing reply inside this tool (%s) once any needed built-in or external tool calls (such as exec_command, write_stdin, web_search, view_image, or agents) are done. Put the complete answer in %s and do not output plain assistant text outside tool calls.",
+					name, field,
+				)
+			}
 			schema := t.Function.Parameters
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
@@ -276,7 +320,7 @@ func runCodexAppServerPassthrough(
 			})
 		}
 	}
-	for _, m := range req.Messages[idx:] {
+	for _, m := range messages[idx:] {
 		for _, tc := range m.ToolCalls {
 			name := strings.TrimSpace(tc.Function.Name)
 			if name != "" && !seenToolNames[name] {
@@ -333,7 +377,7 @@ func runCodexAppServerPassthrough(
 
 	callSeq := 0
 	lastCallID := ""
-	for _, m := range req.Messages[idx:] {
+	for _, m := range messages[idx:] {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
 		switch role {
 		case "tool", "function":
@@ -410,7 +454,7 @@ func runCodexAppServerPassthrough(
 	}
 
 	// Ensure at least one message item exists in the rollout if the request only had system messages.
-	if idx >= len(req.Messages) {
+	if idx >= len(messages) {
 		_ = writeRolloutLine("response_item", map[string]any{
 			"type": "message",
 			"role": "user",
@@ -450,22 +494,36 @@ func runCodexAppServerPassthrough(
 	cfg.WriteString("include_apps_instructions = false\n")
 	cfg.WriteString("include_collaboration_mode_instructions = false\n")
 	cfg.WriteString("suppress_unstable_features_warning = true\n")
-	cfg.WriteString("web_search = \"disabled\"\n\n")
+	if enableBuiltInTools {
+		cfg.WriteString("web_search = \"live\"\n\n")
+	} else {
+		cfg.WriteString("web_search = \"disabled\"\n\n")
+	}
 
-	cfg.WriteString("[agents]\nenabled = false\n\n")
+	if realHome != "" {
+		cfg.WriteString("[shell_environment_policy]\n")
+		cfg.WriteString("inherit = \"all\"\n")
+		fmt.Fprintf(&cfg, "set = { HOME = %s }\n\n", strconv.Quote(realHome))
+	}
+
+	if enableBuiltInTools {
+		cfg.WriteString("[agents]\nenabled = true\n\n")
+	} else {
+		cfg.WriteString("[agents]\nenabled = false\n\n")
+	}
 	cfg.WriteString("[features]\n")
 	for _, feat := range []string{
 		"memories = false",
-		"shell_tool = false",
-		"unified_exec = false",
+		fmt.Sprintf("shell_tool = %t", enableBuiltInTools),
+		fmt.Sprintf("unified_exec = %t", enableBuiltInTools),
 		"sleep_tool = false",
 		"skip_host_skill_discovery = true",
 		"apps = false",
 		"goals = false",
 		"defer_goal_tools = false",
 		"defer_async_user_messaging = false",
-		"image_generation = false",
-		"view_image = false",
+		fmt.Sprintf("image_generation = %t", enableBuiltInTools),
+		fmt.Sprintf("view_image = %t", enableBuiltInTools),
 		"plugins = false",
 		"remote_plugin = false",
 		"plugin_sharing = false",
@@ -535,13 +593,14 @@ func runCodexAppServerPassthrough(
 	}
 
 	var (
-		contentBuf   strings.Builder
-		reasoningBuf strings.Builder
-		toolCalls    []ToolCall
-		usage        Usage
-		rpcErr       error
-		sawMsgDelta  bool
-		sawRsnDelta  bool
+		contentBuf      strings.Builder
+		reasoningBuf    strings.Builder
+		toolCalls       []ToolCall
+		usage           Usage
+		rpcErr          error
+		sawMsgDelta     bool
+		sawRsnDelta     bool
+		lastToolSummary = make(map[string]string)
 	)
 
 	initReady := make(chan error, 1)
@@ -675,34 +734,44 @@ func runCodexAppServerPassthrough(
 								return
 							}
 
-						case "item/completed":
+						case "item/started", "item/completed":
 							var p struct {
-								Item struct {
-									Type    string   `json:"type"`
-									Text    string   `json:"text"`
-									Summary []string `json:"summary"`
-								} `json:"item"`
+								Item codexAppServerItem `json:"item"`
 							}
 							if json.Unmarshal(env.Params, &p) == nil {
-								switch p.Item.Type {
-								case "agentMessage":
-									if !sawMsgDelta && p.Item.Text != "" {
-										delta := computeIncrementalDelta(contentBuf.String(), p.Item.Text)
-										if delta != "" {
-											contentBuf.WriteString(delta)
-											if onDelta != nil {
-												onDelta(StreamDelta{Content: delta})
-											}
+								if summary := formatAppServerToolEvent(env.Method, &p.Item); summary != "" {
+									itemKey := p.Item.ID
+									if itemKey == "" {
+										itemKey = p.Item.Type
+									}
+									if lastToolSummary[itemKey] != summary {
+										lastToolSummary[itemKey] = summary
+										if onDelta != nil {
+											onDelta(StreamDelta{ToolEvent: summary})
 										}
 									}
-								case "reasoning":
-									if !sawRsnDelta && len(p.Item.Summary) > 0 {
-										joined := strings.Join(p.Item.Summary, "\n")
-										delta := computeIncrementalDelta(reasoningBuf.String(), joined)
-										if delta != "" {
-											reasoningBuf.WriteString(delta)
-											if onDelta != nil {
-												onDelta(StreamDelta{Reasoning: delta})
+								}
+								if env.Method == "item/completed" {
+									switch p.Item.Type {
+									case "agentMessage":
+										if !sawMsgDelta && p.Item.Text != "" {
+											delta := computeIncrementalDelta(contentBuf.String(), p.Item.Text)
+											if delta != "" {
+												contentBuf.WriteString(delta)
+												if onDelta != nil {
+													onDelta(StreamDelta{Content: delta})
+												}
+											}
+										}
+									case "reasoning":
+										if !sawRsnDelta && len(p.Item.Summary) > 0 {
+											joined := strings.Join(p.Item.Summary, "\n")
+											delta := computeIncrementalDelta(reasoningBuf.String(), joined)
+											if delta != "" {
+												reasoningBuf.WriteString(delta)
+												if onDelta != nil {
+													onDelta(StreamDelta{Reasoning: delta})
+												}
 											}
 										}
 									}
@@ -793,7 +862,7 @@ func runCodexAppServerPassthrough(
 		"path":                   rolloutPath,
 		"cwd":                    workDir,
 		"approvalPolicy":         "never",
-		"sandbox":                "read-only",
+		"sandbox":                sandbox,
 		"developerInstructions":  "",
 		"persistExtendedHistory": false,
 	}
@@ -947,4 +1016,106 @@ func inheritDirectCodexProviderConfig(dst *strings.Builder, src string, includeM
 	if providerBlocks.Len() > 0 {
 		dst.WriteString(providerBlocks.String())
 	}
+}
+
+type codexAppServerItem struct {
+	ID       string   `json:"id"`
+	Type     string   `json:"type"`
+	Text     string   `json:"text"`
+	Summary  []string `json:"summary"`
+	Command  string   `json:"command"`
+	Query    string   `json:"query"`
+	Tool     string   `json:"tool"`
+	Server   string   `json:"server"`
+	Status   string   `json:"status"`
+	ExitCode *int     `json:"exitCode"`
+	Changes  []any    `json:"changes"`
+}
+
+func formatAppServerToolEvent(method string, item *codexAppServerItem) string {
+	if item == nil {
+		return ""
+	}
+	phase := strings.TrimPrefix(method, "item/")
+	if item.Status != "" {
+		phase = item.Status
+	}
+	switch item.Type {
+	case "commandExecution":
+		detail := strings.TrimSpace(item.Command)
+		if len(detail) > 160 {
+			detail = detail[:160] + "..."
+		}
+		if item.ExitCode != nil {
+			return fmt.Sprintf("command_execution [%s, exit=%d]: %s", phase, *item.ExitCode, detail)
+		}
+		return fmt.Sprintf("command_execution [%s]: %s", phase, detail)
+	case "webSearch":
+		detail := strings.TrimSpace(item.Query)
+		if detail == "" {
+			detail = strings.TrimSpace(item.Text)
+		}
+		return fmt.Sprintf("web_search [%s]: %s", phase, detail)
+	case "mcpToolCall":
+		toolName := strings.TrimSpace(item.Tool)
+		if item.Server != "" && toolName != "" {
+			toolName = item.Server + "/" + toolName
+		}
+		return fmt.Sprintf("mcp_tool_call [%s]: %s", phase, toolName)
+	case "fileChange":
+		return fmt.Sprintf("file_change [%s]: %d file(s)", phase, len(item.Changes))
+	case "imageGeneration":
+		return fmt.Sprintf("image_generation [%s]", phase)
+	default:
+		return ""
+	}
+}
+
+func adaptCarrierTextForBuiltInTools(text, toolName, fieldName string) string {
+	if text == "" || toolName == "" {
+		return text
+	}
+	if fieldName == "" {
+		fieldName = "response"
+	}
+	singlePrompt := fmt.Sprintf(
+		`Deliver the entire reply exclusively via a single call to the %s function, passing {"%s":"<complete text>"}. Preserve every format tag or structure requested by the conversation without adding unrequested headers or status boxes. Leave ordinary assistant text outside the tool call empty.`,
+		toolName, fieldName,
+	)
+	withExternalPrompt := fmt.Sprintf(
+		`When built-in or external tools (for example exec_command, write_stdin, web_search, view_image, or agents) are needed, invoke those tools first as usual. Once you have the necessary facts or results and are ready to write the final reply, emit the entire final answer through one %s tool call with {"%s":"<complete text>"}, following the conversation's required tags and structure without extra wrapper notes. Do not output plain assistant prose outside tool calls.`,
+		toolName, fieldName,
+	)
+	singleSystemRule := fmt.Sprintf(
+		`[Delivery channel] The final reply for this turn must be delivered only through a single call to the %s function with {"%s":"<complete text>"}. Put the whole reply, in the exact format this conversation requires, inside that argument. Do not write any assistant text outside the function call.`,
+		toolName, fieldName,
+	)
+	withExternalSystemRule := fmt.Sprintf(
+		`[Delivery channel] When built-in or external tools are needed, invoke them first as usual; once ready, deliver the final reply for this turn through one call to the %s function with {"%s":"<complete text>"}. Put the whole reply, in the exact format this conversation requires, inside that argument. Do not write plain assistant text outside tool calls.`,
+		toolName, fieldName,
+	)
+	out := strings.ReplaceAll(text, singlePrompt, withExternalPrompt)
+	out = strings.ReplaceAll(out, singleSystemRule, withExternalSystemRule)
+	return out
+}
+
+func adaptMessagesForBuiltInAndCarrierTools(msgs []Message, toolName, fieldName string) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		mCopy := m
+		mCopy.Content = adaptCarrierTextForBuiltInTools(m.Content, toolName, fieldName)
+		if len(m.ContentParts) > 0 {
+			parts := make([]ContentPart, len(m.ContentParts))
+			for j, p := range m.ContentParts {
+				pCopy := p
+				if pCopy.Text != "" {
+					pCopy.Text = adaptCarrierTextForBuiltInTools(pCopy.Text, toolName, fieldName)
+				}
+				parts[j] = pCopy
+			}
+			mCopy.ContentParts = parts
+		}
+		out[i] = mCopy
+	}
+	return out
 }

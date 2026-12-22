@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -13,8 +14,12 @@ import (
 )
 
 var (
-	macroBraceRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
-	macroAngleRe = regexp.MustCompile(`(?i)<(USER|BOT)>`)
+	macroCommentRe = regexp.MustCompile(`(?s)\{\{//.*?\}\}`)
+	macroTrimRe    = regexp.MustCompile(`[ \t\r\n]*\{\{\s*(?i:trim)\s*\}\}[ \t\r\n]*`)
+	macroVarOpRe   = regexp.MustCompile(`(?s)\{\{\s*(?i:(setvar|addvar|getvar|setglobalvar|getglobalvar))\s*::\s*([^:}]+?)(?:::(.*?))?\}\}`)
+	macroChoiceRe  = regexp.MustCompile(`(?s)\{\{\s*(?i:(random|pick))\s*(?:::|:)\s*(.*?)\}\}`)
+	macroBraceRe   = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
+	macroAngleRe   = regexp.MustCompile(`(?i)<(USER|BOT)>`)
 )
 
 const defaultMainPrompt = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}."
@@ -73,13 +78,96 @@ func estimateMessageTokens(m llm.Message) int {
 }
 
 // ExpandMacros replaces SillyTavern template macros case-insensitively:
-// {{char}}, {{user}}, {{persona}}, {{description}}, {{personality}}, {{scenario}},
-// {{lastUserMessage}}, {{lastCharMessage}}, {{time}}, {{date}}, {{weekday}},
-// {{isotime}}, {{isodate}}, <USER>, and <BOT>.
+// {{// comments}}, {{setvar::k::v}}, {{addvar::k::v}}, {{getvar::k}}, {{random::a::b}}, {{pick::a::b}},
+// {{trim}}, {{noop}}, {{char}}, {{user}}, {{persona}}, {{description}}, {{personality}}, {{scenario}},
+// {{lastUserMessage}}, {{lastCharMessage}}, {{time}}, {{date}}, {{weekday}}, {{isotime}}, {{isodate}},
+// <USER>, and <BOT>.
 func ExpandMacros(text string, vars map[string]string) string {
 	if text == "" {
 		return ""
 	}
+	return expandMacrosWithState(text, vars, nil)
+}
+
+func expandMacrosWithState(text string, vars map[string]string, stateVars map[string]string) string {
+	if text == "" {
+		return ""
+	}
+	// Strip SillyTavern {{// ...}} comment blocks first so preset commentary never leaks to upstream classifiers.
+	out := macroCommentRe.ReplaceAllString(text, "")
+	if stateVars == nil {
+		stateVars = make(map[string]string)
+	}
+
+	out = macroVarOpRe.ReplaceAllStringFunc(out, func(match string) string {
+		sub := macroVarOpRe.FindStringSubmatch(match)
+		if len(sub) < 3 {
+			return ""
+		}
+		op := strings.ToLower(strings.TrimSpace(sub[1]))
+		key := strings.TrimSpace(sub[2])
+		val := ""
+		if len(sub) >= 4 {
+			val = sub[3]
+		}
+		switch op {
+		case "setvar", "setglobalvar":
+			stateVars[key] = val
+			return ""
+		case "addvar":
+			prev := stateVars[key]
+			if a, err1 := strconv.ParseFloat(strings.TrimSpace(prev), 64); err1 == nil {
+				if b, err2 := strconv.ParseFloat(strings.TrimSpace(val), 64); err2 == nil {
+					sum := a + b
+					if sum == math.Trunc(sum) {
+						stateVars[key] = strconv.FormatInt(int64(sum), 10)
+					} else {
+						stateVars[key] = strconv.FormatFloat(sum, 'f', -1, 64)
+					}
+					return ""
+				}
+			}
+			stateVars[key] = prev + val
+			return ""
+		case "getvar", "getglobalvar":
+			return stateVars[key]
+		default:
+			return ""
+		}
+	})
+
+	out = macroChoiceRe.ReplaceAllStringFunc(out, func(match string) string {
+		sub := macroChoiceRe.FindStringSubmatch(match)
+		if len(sub) < 3 {
+			return ""
+		}
+		rawOpts := sub[2]
+		var opts []string
+		if strings.Contains(rawOpts, "::") {
+			opts = strings.Split(rawOpts, "::")
+		} else {
+			opts = strings.Split(rawOpts, ",")
+		}
+		cleaned := make([]string, 0, len(opts))
+		for _, o := range opts {
+			cleaned = append(cleaned, strings.TrimSpace(o))
+		}
+		if len(cleaned) == 0 {
+			return ""
+		}
+		// Deterministic pick across prompt sections within the turn based on length/time seed
+		idx := int(uint64(time.Now().UnixNano()) % uint64(len(cleaned)))
+		if strings.EqualFold(strings.TrimSpace(sub[1]), "pick") {
+			var h uint32 = 2166136261
+			for i := 0; i < len(match); i++ {
+				h ^= uint32(match[i])
+				h *= 16777619
+			}
+			idx = int(h % uint32(len(cleaned)))
+		}
+		return cleaned[idx]
+	})
+
 	now := time.Now()
 	lookup := map[string]string{
 		"time":    now.Format("3:04 PM"),
@@ -87,6 +175,7 @@ func ExpandMacros(text string, vars map[string]string) string {
 		"weekday": now.Weekday().String(),
 		"isotime": now.Format("15:04"),
 		"isodate": now.Format("2006-01-02"),
+		"noop":    "",
 	}
 	for k, v := range vars {
 		lower := strings.ToLower(strings.TrimSpace(k))
@@ -95,7 +184,7 @@ func ExpandMacros(text string, vars map[string]string) string {
 		}
 	}
 
-	out := macroBraceRe.ReplaceAllStringFunc(text, func(match string) string {
+	out = macroBraceRe.ReplaceAllStringFunc(out, func(match string) string {
 		sub := macroBraceRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return match
@@ -106,6 +195,8 @@ func ExpandMacros(text string, vars map[string]string) string {
 		}
 		return match
 	})
+
+	out = macroTrimRe.ReplaceAllString(out, "")
 
 	out = macroAngleRe.ReplaceAllStringFunc(out, func(match string) string {
 		upper := strings.ToUpper(match)
@@ -230,6 +321,11 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 		"scenario":        scenExpanded,
 		"lastusermessage": lastUserMsg,
 		"lastcharmessage": lastCharMsg,
+	}
+
+	turnStateVars := make(map[string]string)
+	expandTurn := func(s string) string {
+		return expandMacrosWithState(s, vars, turnStateVars)
 	}
 
 	// 1. Scan World Info books against recent chat history + incoming user message.
@@ -455,7 +551,7 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 
 		// Preset prompt configured for in-chat depth injection (injection_position == 1).
 		if hasItem && !item.Marker && item.InjectionPosition == 1 {
-			content := strings.TrimSpace(ExpandMacros(item.Content, vars))
+			content := strings.TrimSpace(expandTurn(item.Content))
 			if content != "" {
 				depth := item.InjectionDepth
 				if depth < 0 {
@@ -486,7 +582,7 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 				role = normalizePromptRole(item.Role)
 			}
 			raw = applyCharacterOverride(raw, characterSystemPrompt(req.Character))
-			content := strings.TrimSpace(ExpandMacros(raw, vars))
+			content := strings.TrimSpace(expandTurn(raw))
 			if content != "" {
 				appendSlot(llm.Message{Role: role, Content: content})
 			}
@@ -530,13 +626,13 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 				role = normalizePromptRole(item.Role)
 			}
 			raw = applyCharacterOverride(raw, characterPostHistory(req.Character))
-			content := strings.TrimSpace(ExpandMacros(raw, vars))
+			content := strings.TrimSpace(expandTurn(raw))
 			if content != "" {
 				appendSlot(llm.Message{Role: role, Content: content})
 			}
 		case "nsfw", "enhanceDefinitions":
 			if hasItem {
-				content := strings.TrimSpace(ExpandMacros(item.Content, vars))
+				content := strings.TrimSpace(expandTurn(item.Content))
 				if content != "" {
 					appendSlot(llm.Message{
 						Role:    normalizePromptRole(item.Role),
@@ -547,7 +643,7 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 		default:
 			// Custom enabled prompt items from preset.
 			if hasItem && !item.Marker {
-				content := strings.TrimSpace(ExpandMacros(item.Content, vars))
+				content := strings.TrimSpace(expandTurn(item.Content))
 				if content != "" {
 					appendSlot(llm.Message{
 						Role:    normalizePromptRole(item.Role),
@@ -629,10 +725,19 @@ func BuildPrompt(req PromptBuildRequest) *PromptBuildResult {
 	mergedHistory := mergeDepthInjections(keptHistory, injections)
 
 	// Final message assembly.
-	finalMessages := make([]llm.Message, 0, len(preHistory)+len(mergedHistory)+len(postHistory))
+	finalMessages := make([]llm.Message, 0, len(preHistory)+len(mergedHistory)+len(postHistory)+1)
 	finalMessages = append(finalMessages, preHistory...)
 	finalMessages = append(finalMessages, mergedHistory...)
 	finalMessages = append(finalMessages, postHistory...)
+	if req.Preset != nil && strings.TrimSpace(req.Preset.AssistantPrefill) != "" {
+		prefill := strings.TrimSpace(expandTurn(req.Preset.AssistantPrefill))
+		if prefill != "" && (len(finalMessages) == 0 || finalMessages[len(finalMessages)-1].Role != "assistant") {
+			finalMessages = append(finalMessages, llm.Message{
+				Role:    "assistant",
+				Content: prefill,
+			})
+		}
+	}
 
 	totalEstimated := 0
 	for _, m := range finalMessages {
@@ -657,14 +762,30 @@ type resolvedOrderEntry struct {
 
 func resolvePromptOrder(preset *compat.OpenAIPreset) []resolvedOrderEntry {
 	if preset != nil && len(preset.PromptOrder) > 0 {
-		chosen := preset.PromptOrder[len(preset.PromptOrder)-1]
-		for _, grp := range preset.PromptOrder {
-			if grp.CharacterID == 100001 {
-				chosen = grp
+		var chosen *compat.PromptOrderGroup
+		for i := range preset.PromptOrder {
+			if preset.PromptOrder[i].CharacterID == 100001 && len(preset.PromptOrder[i].Order) > 0 {
+				chosen = &preset.PromptOrder[i]
 				break
 			}
 		}
-		if len(chosen.Order) > 0 {
+		if chosen == nil {
+			for i := range preset.PromptOrder {
+				if preset.PromptOrder[i].CharacterID == 100000 && len(preset.PromptOrder[i].Order) > 0 {
+					chosen = &preset.PromptOrder[i]
+					break
+				}
+			}
+		}
+		if chosen == nil {
+			for i := len(preset.PromptOrder) - 1; i >= 0; i-- {
+				if len(preset.PromptOrder[i].Order) > 0 {
+					chosen = &preset.PromptOrder[i]
+					break
+				}
+			}
+		}
+		if chosen != nil && len(chosen.Order) > 0 {
 			out := make([]resolvedOrderEntry, 0, len(chosen.Order))
 			for _, item := range chosen.Order {
 				out = append(out, resolvedOrderEntry{

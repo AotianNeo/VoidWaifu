@@ -3,10 +3,16 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -436,5 +442,164 @@ func TestCLIToolTranscript(t *testing.T) {
 	got = formatMessagesForCLI(req)
 	if strings.Contains(got, "Declared Tools") || !strings.Contains(got, "submit_story_output tool's response argument") {
 		t.Fatal(got)
+	}
+}
+
+func TestRealCodexAppServerPassthroughPreservesMultiRoleWire(t *testing.T) {
+	realCodex, err := exec.LookPath("codex")
+	if err != nil || !supportsCodexAppServer(realCodex) {
+		t.Skip("real codex app-server binary not installed")
+	}
+
+	var (
+		mu       sync.Mutex
+		wireJSON string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		if wireJSON == "" {
+			wireJSON = string(raw)
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []map[string]any{
+			{"type": "response.created", "response": map[string]any{"id": "resp_tw", "object": "response", "status": "in_progress", "output": []any{}}},
+			{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": ""}}}},
+			{"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "Silent thought"},
+			{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "Silent thought"}}}},
+			{"type": "response.output_item.added", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_story_99", "name": "submit_story_output", "arguments": "", "status": "in_progress"}},
+			{"type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 1, "arguments": `{"response":"Pure multi-role Twintail story output!"}`},
+			{"type": "response.output_item.done", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_story_99", "name": "submit_story_output", "arguments": `{"response":"Pure multi-role Twintail story output!"}`, "status": "completed"}},
+			{"type": "response.completed", "response": map[string]any{"id": "resp_tw", "object": "response", "status": "completed", "usage": map[string]any{"input_tokens": 88, "output_tokens": 22, "total_tokens": 110}, "output": []any{
+				map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_story_99", "name": "submit_story_output", "arguments": `{"response":"Pure multi-role Twintail story output!"}`, "status": "completed"},
+			}}},
+		}
+		for _, ev := range events {
+			b, _ := json.Marshal(ev)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], b)
+		}
+	}))
+	defer upstream.Close()
+
+	client := NewClient("")
+	var streamed strings.Builder
+	var reasoning strings.Builder
+	res, err := client.Generate(context.Background(), GenerateRequest{
+		Provider:          "custom",
+		BaseURL:           upstream.URL + "/v1",
+		APIKey:            "test-local-proxy-key",
+		Model:             "gemini-4-neon",
+		PassthroughMode:   true,
+		ResponseToolName:  "submit_story_output",
+		ResponseToolField: "response",
+		Tools: []ToolDefinition{
+			{
+				Type: "function",
+				Function: ToolFunctionDef{
+					Name:        "read_turn_input",
+					Description: "Read turn input",
+					Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+				},
+			},
+			{
+				Type: "function",
+				Function: ToolFunctionDef{
+					Name:        "submit_story_output",
+					Description: "Emit full story reply",
+					Parameters: map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"response": map[string]any{"type": "string"}},
+						"required":   []string{"response"},
+					},
+				},
+			},
+		},
+		Messages: []Message{
+			{Role: "user", Content: "[Session-ID: 7788]\nDemoted preset context"},
+			{Role: "assistant", Content: "Acknowledged."},
+			{
+				Role:      "assistant",
+				ToolCalls: []ToolCall{{ID: "call_read_input_0", Type: "function", Function: ToolFunctionCall{Name: "read_turn_input", Arguments: "{}"}}},
+			},
+			{
+				Role:       "tool",
+				ToolCallID: "call_read_input_0",
+				Name:       "read_turn_input",
+				Content:    `{"user_input":"Continue the story"}`,
+			},
+		},
+	}, func(d StreamDelta) {
+		streamed.WriteString(d.Content)
+		reasoning.WriteString(d.Reasoning)
+	})
+	if err != nil {
+		t.Fatalf("passthrough Generate failed: %v", err)
+	}
+
+	if res.Content != "Pure multi-role Twintail story output!" || streamed.String() != "Pure multi-role Twintail story output!" {
+		t.Fatalf("unexpected content=%q streamed=%q", res.Content, streamed.String())
+	}
+	if !strings.Contains(reasoning.String(), "Silent thought") {
+		t.Fatalf("expected reasoning delta, got %q", reasoning.String())
+	}
+	if len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Name != "submit_story_output" {
+		t.Fatalf("expected native submit_story_output tool call, got %+v", res.ToolCalls)
+	}
+
+	mu.Lock()
+	captured := wireJSON
+	mu.Unlock()
+	if captured == "" {
+		t.Fatal("upstream captured empty wire payload")
+	}
+
+	for _, forbidden := range []string{
+		"You are a coding agent",
+		"<skills_instructions>",
+		"<environment_context>",
+		"=== System Instructions & Context ===",
+		"=== Conversation Transcript ===",
+		"The host automatically packages your reply",
+		"exec_command",
+		"write_stdin",
+	} {
+		if strings.Contains(captured, forbidden) {
+			t.Fatalf("wire payload leaked forbidden pollution %q:\n%s", forbidden, captured)
+		}
+	}
+
+	var parsed struct {
+		Tools []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"tools"`
+		Input []struct {
+			Type   string `json:"type"`
+			Role   string `json:"role"`
+			Name   string `json:"name"`
+			CallID string `json:"call_id"`
+			Output string `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(captured), &parsed); err != nil {
+		t.Fatalf("unmarshal wire payload: %v", err)
+	}
+
+	toolSet := make(map[string]bool)
+	for _, tl := range parsed.Tools {
+		toolSet[tl.Name] = true
+	}
+	if !toolSet["read_turn_input"] || !toolSet["submit_story_output"] {
+		t.Fatalf("expected top-level read_turn_input and submit_story_output tools, got %+v", parsed.Tools)
+	}
+	if len(parsed.Input) != 5 {
+		t.Fatalf("expected 5 multi-role input items (developer + user + assistant + function_call + function_call_output), got %d: %+v", len(parsed.Input), parsed.Input)
+	}
+	if parsed.Input[1].Role != "user" || parsed.Input[2].Role != "assistant" ||
+		parsed.Input[3].Type != "function_call" || parsed.Input[3].Name != "read_turn_input" ||
+		parsed.Input[4].Type != "function_call_output" || parsed.Input[4].CallID != "call_read_input_0" {
+		t.Fatalf("unexpected wire input topology: %+v", parsed.Input)
 	}
 }

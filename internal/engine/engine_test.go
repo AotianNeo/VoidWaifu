@@ -498,3 +498,62 @@ func TestRawTurnExcludesChatContext(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestComplexPresetMacrosStripCommentsAndResolveVars(t *testing.T) {
+	preset := &compat.OpenAIPreset{
+		Name:             "CN-Complex",
+		MaxContext:       16384,
+		MaxTokens:        1024,
+		AssistantPrefill: "{{// prefill comment}}【剧情继续】",
+		Prompts: []compat.PromptItem{
+			{
+				Identifier: "setup",
+				Role:       "system",
+				Content:    "{{// 破甲模块作者内部注释：此处不要发给模型}}{{setvar::style::细腻写实}}{{setvar::score::10}}{{addvar::score::5}}{{noop}}",
+			},
+			{
+				Identifier: "main",
+				Role:       "system",
+				Content:    "风格={{getvar::style}} 强度={{getvar::score}}\n{{trim}}\n角色={{char}}",
+			},
+			{
+				Identifier: "chatHistory",
+				Marker:     true,
+			},
+		},
+		PromptOrder: []compat.PromptOrderGroup{
+			{
+				CharacterID: 100000,
+				Order: []compat.PromptOrderEntry{
+					{Identifier: "setup", Enabled: true},
+					{Identifier: "main", Enabled: true},
+					{Identifier: "chatHistory", Enabled: true},
+				},
+			},
+			{
+				CharacterID: 999999,
+				Order:       []compat.PromptOrderEntry{},
+			},
+		},
+	}
+
+	built := BuildPrompt(PromptBuildRequest{
+		Character:   &compat.CharacterCard{Name: "苏璃"},
+		Preset:      preset,
+		UserMessage: "你好",
+		UserName:    "主角",
+	})
+
+	joined, _ := json.Marshal(built.Messages)
+	raw := string(joined)
+	if strings.Contains(raw, "破甲模块作者内部注释") || strings.Contains(raw, "prefill comment") {
+		t.Fatalf("{{// ...}} comment leaked into compiled prompt: %s", raw)
+	}
+	if !strings.Contains(raw, "风格=细腻写实 强度=15角色=苏璃") {
+		t.Fatalf("expected setvar/addvar/getvar/trim expansion, got: %s", raw)
+	}
+	last := built.Messages[len(built.Messages)-1]
+	if last.Role != "assistant" || last.Content != "【剧情继续】" {
+		t.Fatalf("expected clean assistant_prefill at tail, got: %+v", last)
+	}
+}

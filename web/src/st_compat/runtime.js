@@ -12,6 +12,7 @@ import {
     getUserPersona,
     getGlobalActiveWorlds,
     getActivePresetName,
+    syncActivePresetToSettings,
 } from '../state.js';
 import { renderMarkdown, extractInlineThink } from '../markdown.js';
 import { eventSource, event_types as E, EventEmitter } from './events.js';
@@ -679,8 +680,8 @@ const getPresetManager = () => ({
     getPresetByName: api.getPreset,
     savePreset: api.savePreset,
     selectPreset: async (name) => {
-        store.activePresetData = await api.getPreset(name);
-        store.activePresetName = name;
+        const presetData = await api.getPreset(name);
+        syncActivePresetToSettings(presetData, name);
         rt.chatCompletionSettings.preset_settings_openai = name;
         saveSettingsDebounced();
         await eventSource.emit(E.PRESET_CHANGED, name);

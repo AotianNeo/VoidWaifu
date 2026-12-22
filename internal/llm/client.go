@@ -9,13 +9,21 @@ import (
 	"time"
 )
 
+// ContentPart represents a text or image segment in a multimodal message.
+type ContentPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+}
+
 // Message represents a single chat message in provider-neutral form.
 type Message struct {
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	Name       string     `json:"name,omitempty"`
+	ToolCallID   string        `json:"tool_call_id,omitempty"`
+	ToolCalls    []ToolCall    `json:"tool_calls,omitempty"`
+	ContentParts []ContentPart `json:"-"`
+	Role         string        `json:"role"`
+	Content      string        `json:"content"`
+	Name         string        `json:"name,omitempty"`
 }
 
 type ToolCall struct {
@@ -43,6 +51,7 @@ type GenerateRequest struct {
 	ToolChoice        any               `json:"tool_choice,omitempty"`
 	ResponseToolName  string            `json:"-"`
 	ResponseToolField string            `json:"-"`
+	PassthroughMode   bool              `json:"-"`
 	Provider          string            `json:"provider"`
 	BaseURL           string            `json:"base_url,omitempty"`
 	APIKey            string            `json:"-"`
@@ -80,13 +89,14 @@ type StreamDelta struct {
 
 // GenerateResult captures the aggregated completion output and telemetry.
 type GenerateResult struct {
-	Content      string `json:"content"`
-	Reasoning    string `json:"reasoning,omitempty"`
-	FinishReason string `json:"finish_reason,omitempty"`
-	Model        string `json:"model,omitempty"`
-	RoutedVia    string `json:"routed_via,omitempty"`
-	Usage        Usage  `json:"usage"`
-	DurationMs   int64  `json:"duration_ms"`
+	Content      string     `json:"content"`
+	Reasoning    string     `json:"reasoning,omitempty"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	FinishReason string     `json:"finish_reason,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	RoutedVia    string     `json:"routed_via,omitempty"`
+	Usage        Usage      `json:"usage"`
+	DurationMs   int64      `json:"duration_ms"`
 }
 
 // ModelInfo describes a model supported by a CLI execution engine.

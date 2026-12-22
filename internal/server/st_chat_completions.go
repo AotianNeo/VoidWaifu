@@ -80,14 +80,44 @@ func stMessages(in stCompletion) ([]llm.Message, error) {
 			m.Message.Content = v
 		case []any:
 			var parts []string
+			var cParts []llm.ContentPart
 			for _, p := range v {
-				if obj, ok := p.(map[string]any); ok {
-					if t, ok := obj["text"].(string); ok {
-						parts = append(parts, t)
+				obj, ok := p.(map[string]any)
+				if !ok {
+					continue
+				}
+				if t, ok := obj["text"].(string); ok {
+					parts = append(parts, t)
+					cParts = append(cParts, llm.ContentPart{Type: "text", Text: t})
+					continue
+				}
+				pType, _ := obj["type"].(string)
+				if pType == "image_url" {
+					switch iv := obj["image_url"].(type) {
+					case string:
+						if strings.TrimSpace(iv) != "" {
+							cParts = append(cParts, llm.ContentPart{Type: "image_url", ImageURL: strings.TrimSpace(iv)})
+						}
+					case map[string]any:
+						if u, _ := iv["url"].(string); strings.TrimSpace(u) != "" {
+							cParts = append(cParts, llm.ContentPart{Type: "image_url", ImageURL: strings.TrimSpace(u)})
+						}
+					}
+				} else if inline, ok := obj["inlineData"].(map[string]any); ok {
+					mime, _ := inline["mimeType"].(string)
+					data, _ := inline["data"].(string)
+					if mime != "" && data != "" {
+						cParts = append(cParts, llm.ContentPart{
+							Type:     "image_url",
+							ImageURL: "data:" + mime + ";base64," + data,
+						})
 					}
 				}
 			}
 			m.Message.Content = strings.Join(parts, "\n")
+			if len(cParts) > 0 {
+				m.Message.ContentParts = cParts
+			}
 		}
 		if m.Call != nil {
 			m.ToolCalls = append(m.ToolCalls, llm.ToolCall{Type: "function", Function: *m.Call})
@@ -170,6 +200,22 @@ func detectCarrierOutputTool(tools []llm.ToolDefinition, choice any) (string, st
 	return "", ""
 }
 
+func hasSTArmorSignature(messages []llm.Message) bool {
+	for _, m := range messages {
+		c := m.Content
+		if strings.Contains(c, "[Session-ID:") ||
+			strings.Contains(c, "SPECIAL INSTRUCTION: think silently") ||
+			strings.Contains(c, "<stream_typesetting_spec>") ||
+			strings.Contains(c, "<ta_rule_") ||
+			strings.Contains(c, "⟦U:") ||
+			strings.Contains(c, "[注音说明:") ||
+			strings.Contains(c, "UTF-16 hex codepoint") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) compileST(in stCompletion) (llm.GenerateRequest, engine.ExecOptions, error) {
 	opts := engine.ExecOptions{
 		Provider: strings.TrimSpace(in.Provider), Model: in.Model, BaseURL: in.Base,
@@ -237,6 +283,12 @@ func (s *Server) compileST(in stCompletion) (llm.GenerateRequest, engine.ExecOpt
 	q.Messages, err = stMessages(in)
 	if err == nil && len(q.Messages) == 0 {
 		err = fmt.Errorf("messages or contents required")
+	}
+	if err == nil {
+		if !in.Actions || len(q.Tools) > 0 || q.ResponseToolName != "" || hasSTArmorSignature(q.Messages) {
+			opts.RawMode = true
+			q.PassthroughMode = true
+		}
 	}
 	return q, opts, err
 }
@@ -416,7 +468,20 @@ func (s *Server) handleSTChatCompletionsGenerate(w http.ResponseWriter, r *http.
 	}
 	model = res.Model
 	meta := object{"duration_ms": time.Since(start).Milliseconds(), "routed_via": res.RoutedVia}
-	call := structuredCall(requested, res.Content, carrier.id)
+	var call *llm.ToolCall
+	if carrier.name == "" && len(res.ToolCalls) > 0 && requested[res.ToolCalls[0].Function.Name] {
+		cCopy := res.ToolCalls[0]
+		if cCopy.ID == "" {
+			cCopy.ID = carrier.id
+		}
+		if cCopy.Type == "" {
+			cCopy.Type = "function"
+		}
+		call = &cCopy
+	}
+	if call == nil {
+		call = structuredCall(requested, res.Content, carrier.id)
+	}
 	if required && call == nil {
 		fail(502, "Expected a declared function call with a JSON arguments object")
 		return

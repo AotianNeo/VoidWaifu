@@ -1077,6 +1077,7 @@ func (e *Engine) GenerateCompiled(ctx context.Context, client *llm.Client, opts 
 		finalContent   string
 		reasoningParts []string
 		toolEvents     []string
+		toolCalls      []llm.ToolCall
 		executedActs   []agent.ActionRecord
 		totalUsage     llm.Usage
 		finishReason   string
@@ -1140,6 +1141,7 @@ func (e *Engine) GenerateCompiled(ctx context.Context, client *llm.Client, opts 
 
 		if !enableAPIControl {
 			finalContent = genRes.Content
+			toolCalls = genRes.ToolCalls
 			break
 		}
 
@@ -1215,5 +1217,5 @@ func (e *Engine) GenerateCompiled(ctx context.Context, client *llm.Client, opts 
 	}
 	combinedReasoning := strings.Join(reasoningParts, "\n\n")
 
-	return &ExecResult{Content: finalContent, Reasoning: combinedReasoning, FinishReason: finishReason, ToolEvents: toolEvents, Actions: executedActs, Usage: totalUsage, Model: resolvedModel, RoutedVia: routedVia}, nil
+	return &ExecResult{Content: finalContent, Reasoning: combinedReasoning, FinishReason: finishReason, ToolEvents: toolEvents, ToolCalls: toolCalls, Actions: executedActs, Usage: totalUsage, Model: resolvedModel, RoutedVia: routedVia}, nil
 }

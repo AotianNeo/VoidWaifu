@@ -118,6 +118,7 @@ type ExecResult struct {
 	Content         string               `json:"content"`
 	Reasoning       string               `json:"reasoning,omitempty"`
 	ToolEvents      []string             `json:"tool_events,omitempty"`
+	ToolCalls       []llm.ToolCall       `json:"tool_calls,omitempty"`
 	Actions         []agent.ActionRecord `json:"actions,omitempty"`
 	FinishReason    string               `json:"finish_reason,omitempty"`
 	Usage           llm.Usage            `json:"usage"`

@@ -1460,7 +1460,7 @@ func (s *Server) handleGetOpenAIPreset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, preset)
+	writeJSON(w, http.StatusOK, preset.ToMap())
 }
 
 func (s *Server) handleSaveOpenAIPreset(w http.ResponseWriter, r *http.Request) {
@@ -1495,6 +1495,10 @@ func (s *Server) handleSaveOpenAIPreset(w http.ResponseWriter, r *http.Request) 
 	if err := json.Unmarshal(presetBytes, &preset); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid preset JSON")
 		return
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(presetBytes, &rawMap); err == nil && rawMap != nil {
+		preset.Raw = rawMap
 	}
 
 	name := strings.TrimSpace(envelope.Name)

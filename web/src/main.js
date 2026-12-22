@@ -6,7 +6,7 @@
  */
 
 import * as api from './api.js';
-import { store, el, onState, emitState, showToast, openModal, getUserName } from './state.js';
+import { store, el, onState, emitState, showToast, openModal, getUserName, getActivePresetName, syncActivePresetToSettings } from './state.js';
 import {
   initI18n,
   setLanguage,
@@ -944,7 +944,18 @@ async function boot() {
     }
 
     applyExtensionResources(extensionsR.value, pluginsR.value);
-    loadSTExtensions().catch(console.error).finally(() => emitState('extensions'));
+    const initialPreset = getActivePresetName();
+    const bootPresetReady = initialPreset
+      ? api.getPreset(initialPreset).then((p) => {
+          if (p && typeof p === 'object') {
+            syncActivePresetToSettings(p, initialPreset);
+          }
+        }).catch(() => {})
+      : Promise.resolve();
+    bootPresetReady
+      .then(() => loadSTExtensions())
+      .catch(console.error)
+      .finally(() => emitState('extensions'));
 
     // Auto-scan local SillyTavern installations on fresh startup and offer safe 1-click import
     api.scanMigration()

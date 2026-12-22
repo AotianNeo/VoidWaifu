@@ -408,6 +408,65 @@ export function getActivePresetName() {
   );
 }
 
+const PRESET_SYNC_KEYS = [
+  'prompts',
+  'prompt_order',
+  'temperature',
+  'temp_openai',
+  'top_p',
+  'top_p_openai',
+  'frequency_penalty',
+  'freq_pen_openai',
+  'presence_penalty',
+  'pres_pen_openai',
+  'openai_max_context',
+  'openai_max_tokens',
+  'stream_openai',
+  'custom_prompt_post_processing',
+  'squash_system_messages',
+  'assistant_prefill',
+  'wi_format',
+  'scenario_format',
+  'personality_format',
+  'show_thoughts',
+  'function_calling',
+];
+
+/**
+ * Syncs non-connection SillyTavern preset fields (including extensions.SPreset, prompts,
+ * post-processing, and sampling parameters) onto store.activePresetData and
+ * store.settings.oai_settings without clobbering active CLI/provider connection routing.
+ * @param {Record<string, any>|null} presetData
+ * @param {string} [presetName]
+ */
+export function syncActivePresetToSettings(presetData, presetName) {
+  if (presetName) {
+    store.activePresetName = presetName;
+  }
+  if (!presetData || typeof presetData !== 'object') {
+    return;
+  }
+  store.activePresetData = presetData;
+  const settings = (store.settings ??= {});
+  const oai = (settings.oai_settings ??= {});
+  if (presetName) {
+    oai.preset_settings_openai = presetName;
+  }
+  for (const key of PRESET_SYNC_KEYS) {
+    if (Object.hasOwn(presetData, key) && presetData[key] !== undefined) {
+      oai[key] = presetData[key];
+    }
+  }
+  if (Number.isFinite(presetData.temperature) && !Number.isFinite(presetData.temp_openai)) {
+    oai.temp_openai = presetData.temperature;
+  }
+  if (presetData.extensions && typeof presetData.extensions === 'object') {
+    oai.extensions = structuredClone(presetData.extensions);
+  } else if (oai.extensions) {
+    delete oai.extensions;
+  }
+}
+
 /**
  * Canonicalizes a provider identifier to match Go backend llm.NormalizeProvider.
  * @param {string} raw

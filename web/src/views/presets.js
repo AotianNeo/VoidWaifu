@@ -19,6 +19,7 @@ import {
   getUserName,
   getUserPersona,
   getActivePresetName,
+  syncActivePresetToSettings,
   normalizeProviderId,
   isDirectCliProvider,
   getStoredModelForProvider,
@@ -324,6 +325,7 @@ export function createPresetsView() {
       if (!Array.isArray(presetData.prompts)) presetData.prompts = [];
       store.activePresetName = name;
       store.activePresetData = presetData;
+      syncActivePresetToSettings(presetData, name);
       const order = getPromptOrderList(presetData);
       if (order.length > 0 && !presetData.prompts.some((p) => p.identifier === selectedPromptId)) {
         selectedPromptId = order[0].identifier;
@@ -373,8 +375,15 @@ export function createPresetsView() {
     try {
       const updated = await api.patchSettings({ oai_settings: nextOai });
       store.settings = updated && typeof updated === 'object' ? { ...store.settings, ...updated } : { ...store.settings, oai_settings: nextOai };
+      if (presetData && selectedPresetName === name) {
+        syncActivePresetToSettings(presetData, name);
+      } else {
+        const loaded = await api.getPreset(name).catch(() => null);
+        if (loaded) syncActivePresetToSettings(loaded, name);
+      }
       store.activePresetName = name;
       emitState('settings');
+      globalThis.__VW_ST_RUNTIME__?.eventSource?.emit?.('preset_changed', name);
       renderPresetList();
       if (!silent) showToast(t('Active preset: "${name}"', { name }), 'info');
     } catch (err) {

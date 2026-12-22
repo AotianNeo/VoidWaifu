@@ -199,9 +199,12 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 	switch engine {
 	case "codex":
 		forceOpenAIProvider := codexCustomBaseURL == "" && req.Provider == "openai" && apiKey != ""
+		if req.PassthroughMode && supportsCodexAppServer(binPath) {
+			return runCodexAppServerPassthrough(ctx, binPath, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, effort, req, onDelta)
+		}
 		return runCodexCLI(ctx, binPath, workDir, childEnv, apiKey, codexCustomBaseURL, forceOpenAIProvider, model, sandbox, effort, promptText, onDelta)
 	case "claude":
-		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, promptText, onDelta)
+		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, req.PassthroughMode, promptText, onDelta)
 	case "grok":
 		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	case "agy":
@@ -602,9 +605,11 @@ type claudeStreamEvent struct {
 	} `json:"usage"`
 }
 
-func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox string, passthrough bool, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{"-p", "-", "--output-format", "stream-json", "--verbose"}
-	if sandbox != "read-only" {
+	if passthrough {
+		args = append(args, "--tools", "")
+	} else if sandbox != "read-only" {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if model != "" {

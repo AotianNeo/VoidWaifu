@@ -181,6 +181,35 @@ func (s *PresetStore) SaveOpenAI(name string, preset *OpenAIPreset) error {
 	return nil
 }
 
+// ToMap returns the full lossless preset JSON object combining normalized typed fields with
+// arbitrary SillyTavern preset fields (such as extensions.SPreset and custom post-processing).
+func (p *OpenAIPreset) ToMap() map[string]any {
+	if p == nil {
+		return map[string]any{}
+	}
+	var merged map[string]any
+	if p.Raw != nil {
+		merged = deepCloneMap(p.Raw)
+	} else {
+		merged = map[string]any{}
+	}
+	if structBytes, err := json.Marshal(p); err == nil {
+		var structMap map[string]any
+		if json.Unmarshal(structBytes, &structMap) == nil {
+			for k, v := range structMap {
+				merged[k] = v
+			}
+		}
+	}
+	if p.Prompts != nil {
+		merged["prompts"] = p.Prompts
+	}
+	if p.PromptOrder != nil {
+		merged["prompt_order"] = p.PromptOrder
+	}
+	return merged
+}
+
 // DeleteOpenAI deletes an OpenAI preset file by name.
 func (s *PresetStore) DeleteOpenAI(name string) error {
 	fullPath, _, err := resolveJSONFilePath(s.dirs.OpenAISettings, name)
